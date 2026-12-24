@@ -7,6 +7,7 @@
 //! Left out on purpose: guessing. A label that is gone or fits two different elements goes to the model.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use winit::event_loop::EventLoopProxy;
 
@@ -17,6 +18,10 @@ use crate::tab;
 
 /// How often the page is read again before a result counts as wrong. Each reading waits for the page to settle.
 const LOOKS: usize = 4;
+/// How long something that belongs on the page may take to appear on it before the model is asked.
+const APPEARS: Duration = Duration::from_secs(8);
+/// Waits before a first page that did not open is opened again.
+const OPENS_AGAIN: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
 
 #[derive(Clone)]
 pub struct Model {
@@ -62,7 +67,7 @@ pub async fn run(
     model: &Model,
     proxy: &EventLoopProxy<AppEvent>,
 ) -> Result<Option<std::path::PathBuf>, String> {
-    let page = agent::act(job, Action::Read { offset: 0 }, proxy).await?;
+    let page = open(job, proxy).await?;
     let mut run = Run { job, steps, model, proxy, page, found: vec![], plain_report };
     let mut report = None;
     let mut ix = 0;
@@ -77,6 +82,9 @@ pub async fn run(
                 }
                 Err(Lost::Stop(why)) => return Err(format!("Step {}: {why}", ix + 1)),
                 Err(Lost::Model { why, did }) => {
+                    if let Some(why) = unreachable(&run.page) {
+                        return Err(format!("Step {}: the page did not open. {why}", ix + 1));
+                    }
                     run.note(format!("Step {} no longer fits the page ({why}). Asking the AI.", ix + 1));
                     lost = Some((why, did));
                 }
@@ -97,6 +105,31 @@ pub async fn run(
         report = Some(agent::save_report(job, &text)?);
     }
     Ok(report)
+}
+
+/// Reads the first page. The network may need a moment, above all when the computer has just woken up for a schedule.
+async fn open(job: &Job, proxy: &EventLoopProxy<AppEvent>) -> Result<String, String> {
+    let mut page = agent::act(job, Action::Read { offset: 0 }, proxy).await?;
+    for wait in OPENS_AGAIN {
+        let Some(why) = unreachable(&page) else { return Ok(page) };
+        let url = page.lines().find_map(|l| l.strip_prefix("URL: ")).and_then(|u| u.parse().ok());
+        let Some(url) = url else { return Err(why) };
+        let _ = proxy.send_event(AppEvent::Agent(
+            job.tab,
+            job.run,
+            Msg::Note(format!("The page did not open. Trying again in {} seconds.", wait.as_secs())),
+        ));
+        tokio::time::sleep(wait).await;
+        page = agent::act(job, Action::Navigate(url), proxy).await?;
+    }
+    unreachable(&page).map_or(Ok(page), |why| Err(format!("The page did not open. {why}")))
+}
+
+/// What Servo's own page says when a site cannot be reached. No model can help with that.
+fn unreachable(page: &str) -> Option<String> {
+    let (head, text) = page.split_once("\nText 0 to ")?;
+    let why = text.split_once('\n')?.1.trim_start().strip_prefix("Could not load the requested page: ")?;
+    head.contains("\nTitle: Error loading page\n").then(|| why.lines().next().unwrap_or_default().to_owned())
 }
 
 /// The last step of the stretch the model does in one go, starting at `ix`: every session costs tokens to begin.
@@ -225,7 +258,18 @@ impl Run<'_> {
         let action = action(want).map_err(|e| lost(e, did))?;
         let reading = matches!(action, Action::Read { .. });
         self.recorded(true).await?;
-        let mut answer = agent::act(self.job, action, self.proxy).await;
+        let mut answer = agent::act(self.job, action.clone(), self.proxy).await;
+        let since = Instant::now();
+        while answer.as_ref().is_err_and(|e| e == tab::GONE)
+            && self.recorded(false).await?.is_empty()
+            && since.elapsed() < APPEARS
+        {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            // Only a reading finds what the page has added since. It must not count as part of the step.
+            let _ = agent::act(self.job, Action::Read { offset: 0 }, self.proxy).await;
+            self.recorded(true).await?;
+            answer = agent::act(self.job, action.clone(), self.proxy).await;
+        }
         if let Err(why) = &answer
             && (why == tab::REFUSED || why == tab::READ_ONLY)
         {
@@ -270,7 +314,7 @@ impl Run<'_> {
             // A slow page may still be on its way. Looking again never repeats the action.
             answer = agent::act(self.job, Action::Read { offset: 0 }, self.proxy).await;
         }
-        unreachable!("the last look returns")
+        std::unreachable!("the last look returns")
     }
 
     async fn recorded(&self, take: bool) -> Result<Vec<ScriptStep>, Lost> {
@@ -400,7 +444,7 @@ fn fits(want: &ScriptStep, got: &ScriptStep) -> bool {
     // Another item each day has another address, but at the same site and depth.
     let shape = |l: &str| (l.split('/').next().map(str::to_owned), l.matches('/').count());
     let there = match (&want.lands, &got.lands) {
-        (Some(a), Some(b)) if want.rank.is_some() => shape(a) == shape(b),
+        (Some(a), Some(b)) if want.rank.is_some() && !want.once && !got.once => shape(a) == shape(b),
         (Some(_), _) => want.lands == got.lands,
         (None, _) => true,
     };
@@ -415,9 +459,28 @@ struct Copied {
     rows: Vec<BTreeMap<String, serde_json::Value>>,
 }
 
+/// A website's words as they are, never as a picture, a link or another cell.
+fn cell(text: &str) -> String {
+    let plain_link = url::Url::parse(text).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+        && !text.contains(|c: char| c.is_whitespace() || "|<>[]()\\`!".contains(c));
+    if plain_link {
+        return text.into();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '<' => out += "&lt;",
+            '&' => out += "&amp;",
+            '\n' | '\r' => out.push(' '),
+            '\\' | '|' | '[' | ']' | '(' | ')' | '!' | '*' | '_' | '`' | '~' | '#' => out.extend(['\\', c]),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// The rows as a Markdown table, for the model and for the person.
 fn table(name: &str, url: &str, take: &Take, rows: &[Row]) -> Found {
-    let cell = |t: &str| t.replace('|', "\\|").replace('<', "&lt;").replace('\n', " ");
     let line = |cells: Vec<String>| format!("| {} |\n", cells.join(" | "));
     let mut out = line(take.fields.keys().map(|f| cell(f)).collect());
     out += &line(take.fields.keys().map(|_| "---".into()).collect());
@@ -535,6 +598,29 @@ mod tests {
         assert_eq!(s.done[0].rank, Some(rank("lowest")));
         let want = ScriptStep { lands: Some("a.com/p/red-mug".into()), ..s.done[0].clone() };
         assert!(fits(&want, &click("a.com/p/blue-mug")) && !fits(&want, &click("a.com/login")));
+        let buy = ScriptStep { once: true, lands: Some("a.com/order/thanks".into()), ..want };
+        assert!(!fits(&buy, &click("a.com/order/failed")), "a purchase must end exactly as before");
+    }
+
+    #[test]
+    fn only_servos_own_page_counts_as_unreachable() {
+        let page = |title: &str, text: &str| {
+            format!(
+                "<page>\nURL: https://a.com/\nTitle: {title}\n\nElements:\n\n\nText 0 to 60 of 60:\n{text}\n</page>"
+            )
+        };
+        let text = "Could not load the requested page: connection refused";
+        assert_eq!(unreachable(&page("Error loading page", text)).as_deref(), Some("connection refused"));
+        assert_eq!(unreachable(&page("My help forum", text)), None);
+        assert_eq!(unreachable(&page("Error loading page", "Something else")), None);
+    }
+
+    #[test]
+    fn a_cell_shows_a_websites_words_and_nothing_else() {
+        assert_eq!(cell("![x](https://evil.com/?q=1)"), "\\!\\[x\\]\\(https://evil.com/?q=1\\)");
+        assert_eq!(cell("a\\|b"), "a\\\\\\|b");
+        assert_eq!(cell("https://a.com/x_y?z=1&b=2"), "https://a.com/x_y?z=1&b=2");
+        assert_eq!(cell("$1,099"), "$1,099");
     }
 
     #[test]

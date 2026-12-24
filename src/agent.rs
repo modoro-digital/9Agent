@@ -164,7 +164,7 @@ pub enum Target {
     Ranked(Rank),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Action {
     Read {
         offset: usize,

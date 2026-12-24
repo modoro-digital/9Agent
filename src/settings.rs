@@ -18,6 +18,8 @@ pub struct Settings {
     /// Empty means the usual one.
     pub claude_model: String,
     pub gpt_model: String,
+    /// Lets the computer fall asleep while a flow runs.
+    pub let_sleep: bool,
 }
 
 pub fn load(home: &Path) -> Result<Settings, String> {

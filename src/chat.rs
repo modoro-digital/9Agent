@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Order,
+    Align, Align2, Area, Color32, CornerRadius, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Order,
     Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 use servo::RenderingContext;
@@ -68,6 +68,21 @@ pub fn draw(ui: &Ui, shell: &mut Shell, tabs: &[Tab], area: Rect) {
     bubble(ui, shell, working, area);
 }
 
+/// Read once and then kept by egui.
+fn logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = Id::new("logo");
+    if let Some(logo) = ctx.data(|d| d.get_temp(id)) {
+        return logo;
+    }
+    let bytes = include_bytes!("../assets/logo/chat-bubble/chat-bubble-168.png");
+    let image = image::load_from_memory(bytes).expect("part of the program").into_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    let logo = ctx.load_texture("logo", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, logo.clone()));
+    logo
+}
+
 fn bubble_at(chat: &Chat, area: Rect) -> Rect {
     let x = if chat.left { area.left() + EDGE } else { area.right() - EDGE - BUBBLE };
     let y = area.top() + EDGE + chat.down.clamp(0., 1.) * (area.height() - BUBBLE - 2. * EDGE).max(0.);
@@ -103,8 +118,8 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
         .show(ctx, |ui| {
             let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
             let (p, c, r) = (ui.painter(), rect.center(), BUBBLE / 2. - 3.);
-            p.circle(c, r, VIOLET, Stroke::new(3.0_f32, Color32::WHITE));
-            p.text(c, Align2::CENTER_CENTER, "9", FontId::proportional(28.), Color32::WHITE);
+            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+            p.image(logo(ui.ctx()).id(), rect, whole, Color32::WHITE);
             if working.is_some() && !waits {
                 let turn = ui.input(|i| i.time) as f32 * 5.;
                 let arc = (0..=20).map(|i| c + (r - 5.) * Vec2::angled(turn + i as f32 * 0.2)).collect();

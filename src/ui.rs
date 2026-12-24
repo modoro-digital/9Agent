@@ -53,8 +53,10 @@ pub enum Cmd {
     SaveApprovals(PathBuf, Approvals),
     /// `None` takes the flow off its schedule.
     Schedule(PathBuf, Option<Schedule>),
-    /// The choice of model, for the next start.
-    SaveModel,
+    /// What the person chose for the whole app, for the next start.
+    SaveSettingsOfApp(Settings),
+    #[cfg(target_os = "macos")]
+    StartAtLogin(bool),
     SaveSettings(PathBuf, flow::Settings),
     #[cfg(target_os = "macos")]
     SaveKey,
@@ -85,6 +87,8 @@ pub struct Shell {
     pub notice: Option<String>,
     /// As last saved, or as it was at the start.
     pub settings: Settings,
+    #[cfg(target_os = "macos")]
+    pub at_login: bool,
     pub schedules: schedule::All,
     /// Earlier runs, oldest first.
     pub runs: Vec<history::Run>,
@@ -301,6 +305,7 @@ struct Draft {
     at: String,
     every: u32,
     days: [bool; 7],
+    show: bool,
 }
 
 const WEEK: [Weekday; 7] =
@@ -314,6 +319,7 @@ impl Draft {
             at: schedule.filter(|s| s.every.is_none()).map_or("09:00".into(), |s| s.at.join(", ")),
             every: schedule.and_then(|s| s.every).unwrap_or(60),
             days: WEEK.map(|d| days.is_empty() || days.contains(&d)),
+            show: schedule.is_some_and(|s| s.show),
         }
     }
 
@@ -325,6 +331,7 @@ impl Draft {
             every: (!self.by_time).then_some(self.every),
             days: WEEK.into_iter().zip(self.days).filter(|(_, on)| *on && !every_day).map(|(d, _)| d).collect(),
             paused: false,
+            show: self.show,
             by: "you".into(),
             last: Local::now(),
         }
@@ -332,7 +339,14 @@ impl Draft {
 }
 
 /// Returns whether the setting kept in the flow file changed.
-fn schedule(ui: &mut Ui, path: &std::path::Path, flow: &mut Flow, now: Option<&Schedule>, cmds: &mut Vec<Cmd>) -> bool {
+fn schedule(
+    ui: &mut Ui,
+    path: &std::path::Path,
+    flow: &mut Flow,
+    now: Option<&Schedule>,
+    #[cfg(target_os = "macos")] at_login: bool,
+    cmds: &mut Vec<Cmd>,
+) -> bool {
     let title = match now {
         Some(s) if s.paused => "Schedule: paused".to_owned(),
         Some(s) => format!("Schedule: {}", s.words()),
@@ -374,6 +388,8 @@ fn schedule(ui: &mut Ui, path: &std::path::Path, flow: &mut Flow, now: Option<&S
         });
         ui.label("Before steps such as buy or send");
         let set = asking(ui, &mut flow.permissions, &mut flow.approvals);
+        let about = "Otherwise it runs without a window, which opens only if something is wrong or you are needed";
+        ui.checkbox(&mut draft.show, "Show the window while it runs").on_hover_text(about);
         let schedule = draft.done();
         let problem = match draft.days {
             [false, false, false, false, false, false, false] => Err("Choose at least one day.".to_owned()),
@@ -389,7 +405,12 @@ fn schedule(ui: &mut Ui, path: &std::path::Path, flow: &mut Flow, now: Option<&S
         } else {
             ui.data_mut(|d| d.insert_temp(id, draft));
         }
-        ui.label(RichText::new("Runs while 9Flow is open and the computer is awake.").size(12.).color(MUTED));
+        let when = "Runs while the computer is awake and 9Flow is on, with or without its window.";
+        ui.label(RichText::new(when).size(12.).color(MUTED));
+        #[cfg(target_os = "macos")]
+        if now.is_some() && !at_login && ui.button("Start 9Flow at login too").clicked() {
+            cmds.push(Cmd::StartAtLogin(true));
+        }
         set
     });
     set.body_returned.unwrap_or(false)
@@ -460,8 +481,15 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                         ui.label(RichText::new(line).size(12.).color(MUTED));
                     }
                     let approvals = flow.approvals.clone();
-                    if schedule(ui, path, flow, shell.schedules.get(&file), &mut shell.cmds)
-                        | plain_report(ui, flow)
+                    if schedule(
+                        ui,
+                        path,
+                        flow,
+                        shell.schedules.get(&file),
+                        #[cfg(target_os = "macos")]
+                        shell.at_login,
+                        &mut shell.cmds,
+                    ) | plain_report(ui, flow)
                         | motion(ui, path, &mut flow.motion)
                         | permissions(ui, path, &mut flow.permissions, &mut flow.approvals)
                     {
@@ -513,13 +541,27 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                 ui.add(TextEdit::singleline(&mut shell.model).desired_width(f32::INFINITY));
             }
         });
+        let mut let_sleep = shell.settings.let_sleep;
+        #[cfg(target_os = "macos")]
+        ui.collapsing("Settings", |ui| {
+            let mut on = shell.at_login;
+            let about = "9Flow starts with the computer, without a window, so that scheduled flows run";
+            if ui.checkbox(&mut on, "Start at login").on_hover_text(about).changed() {
+                shell.cmds.push(Cmd::StartAtLogin(on));
+            }
+            let mut awake = !let_sleep;
+            let about = "Only while one runs. Closing the lid still puts a laptop to sleep.";
+            ui.checkbox(&mut awake, "Keep the computer awake while a flow runs").on_hover_text(about);
+            let_sleep = !awake;
+        });
         let chosen = Settings {
             provider: Some(shell.provider),
             claude_model: shell.model.trim().into(),
             gpt_model: shell.gpt_model.trim().into(),
+            let_sleep,
         };
         if chosen != shell.settings {
-            shell.cmds.push(Cmd::SaveModel);
+            shell.cmds.push(Cmd::SaveSettingsOfApp(chosen));
         }
         ui.separator();
         ui.label(RichText::new("Agents").strong());

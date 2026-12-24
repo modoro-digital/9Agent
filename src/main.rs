@@ -12,6 +12,7 @@
 //! limits.rs what an agent may reach and do   guard.rs checks every connection
 //! schedule.rs when flows run by themselves   history.rs how earlier runs went
 //! profile.rs sign-ins, kept between starts   settings.rs the model to use
+//! background.rs working without a window   login.rs starting with the computer (macOS)
 //! mcp.rs    lets agents outside 9Flow work its tabs
 //!
 //! Left out on purpose, for now: bookmarks, history, downloads, extensions.
@@ -19,6 +20,8 @@
 mod agent;
 mod app;
 mod approvals;
+#[cfg(target_os = "macos")]
+mod background;
 mod chat;
 #[cfg(unix)]
 mod codex;
@@ -28,6 +31,8 @@ mod history;
 #[cfg(target_os = "macos")]
 mod keychain;
 mod limits;
+#[cfg(target_os = "macos")]
+mod login;
 mod mcp;
 mod motion;
 mod profile;
@@ -71,6 +76,11 @@ pub enum AppEvent {
         action: agent::Action,
         reply: oneshot::Sender<Result<String, String>>,
     },
+    /// From the menu bar.
+    Show,
+    StopFlows,
+    /// The person opened 9Flow again, or came back to it.
+    Activated,
     Quit,
 }
 
@@ -96,11 +106,29 @@ pub fn web_url(text: &str) -> Result<Url, String> {
     }
 }
 
-const USAGE: &str = "usage: 9flow [--run FLOW.toml]\n       9flow mcp [--allow http://localhost:3000]... [--site example.com]... [--read-only]\n       both: [--home FOLDER] with flows/ and reports/";
+const USAGE: &str = "usage: 9flow [--run FLOW.toml | --background]\n       9flow mcp [--allow http://localhost:3000]... [--site example.com]... [--read-only]\n       both: [--home FOLDER] with flows/ and reports/";
+
+/// Where flows, reports and settings are if nobody says otherwise.
+fn own_home() -> Result<std::path::PathBuf, String> {
+    let user = std::env::home_dir().ok_or("there is no home folder; use --home")?;
+    let place = if cfg!(target_os = "macos") { "Library/Application Support/9Flow" } else { "AppData/Roaming/9Flow" };
+    let home = user.join(place);
+    let flows = home.join("flows");
+    if !flows.exists() {
+        // Something to try at the first start.
+        let demo = include_str!("../flows/demo.toml");
+        std::fs::create_dir_all(&flows)
+            .and_then(|()| std::fs::write(flows.join("demo.toml"), demo))
+            .map_err(|e| format!("{}: {e}", flows.display()))?;
+    }
+    Ok(home)
+}
 
 /// What the window opens with.
 pub enum Start {
     Home,
+    /// No window until it is needed.
+    Background,
     Flow(flow::Flow),
     /// Nothing: the agent outside opens the first tab.
     Mcp,
@@ -124,8 +152,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match (arg.as_str(), &start) {
             ("--run", Start::Home) => {
                 let path = args.next().ok_or("--run needs a flow file")?;
-                start = Start::Flow(flow::load(path.as_ref())?);
+                // Before the home folder changes what it means.
+                start = Start::Flow(flow::load(&std::path::absolute(path)?)?);
             }
+            ("--background", Start::Home) => start = Start::Background,
             ("mcp", Start::Home) => start = Start::Mcp,
             ("--allow", Start::Mcp) => limits.local.push(web_url(&args.next().ok_or("--allow needs an address")?)?),
             ("--site", Start::Mcp) => limits.permissions.sites.push(args.next().ok_or("--site needs a site name")?),
@@ -139,6 +169,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     limits.permissions.check()?;
+    if !home {
+        std::env::set_current_dir(own_home()?)?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let mut mcp_proxy = None;
     if matches!(start, Start::Mcp) {
@@ -151,7 +184,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         mcp_proxy = Some((sender, opened));
     }
-    let event_loop = EventLoop::with_user_event().build()?;
+    let mut event_loop = EventLoop::with_user_event();
+    #[cfg(target_os = "macos")]
+    if matches!(start, Start::Background) {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        event_loop.with_activation_policy(ActivationPolicy::Accessory).with_activate_ignoring_other_apps(false);
+    }
+    let event_loop = event_loop.build()?;
     let mut app = app::App::new(event_loop.create_proxy(), runtime.handle().clone(), start);
     if let Some((sender, _)) = &mcp_proxy {
         sender.send_replace(Some(event_loop.create_proxy()));

@@ -13,13 +13,19 @@ You need [Rust](https://www.rust-lang.org/tools/install), Xcode and CMake. The f
 ```bash
 cargo run -- --run flows/demo.toml   # three scripted agents, no API key needed
 cargo run                            # the browser; run flows from the panel on the right
+cargo run -- --home .                # the same, with the flows of this repository
 ```
 
-- **Teach by chat:** open a website and click the round **9** bubble. Say what to do in your own words and language; the agent shows each step on the page. Press Fix on a step that is wrong and say what to change, then save it all as a flow. A saved step keeps what you asked, your corrections, what was clicked and what that led to. Drag the bubble to the left or right edge, or open the chat in full size.
+Your flows, reports and settings are in `~/Library/Application Support/9Flow`. `--home` uses another folder.
+
+- **Teach by chat:** open a website and click the round robot bubble. Say what to do in your own words and language; the agent shows each step on the page. Press Fix on a step that is wrong and say what to change, then save it all as a flow. A saved step keeps what you asked, your corrections, what was clicked and what that led to. Drag the bubble to the left or right edge, or open the chat in full size.
 - **Showing is doing:** while you teach, the agent acts on the real site. It still asks before clicks such as buy or send.
-- **Flows** are files in `flows/`: a start page and steps in plain words for each agent. Agents in one flow work at the same time, each in its own tab with its own cursor.
+- **Flows** are files in the `flows` folder there: a start page and steps in plain words for each agent. Agents in one flow work at the same time, each in its own tab with its own cursor.
 - **Learned once, repeated without AI:** a step that is the same every day is repeated from memory and uses no tokens. "Open the cheapest item" becomes a rule, and a step that reads a list keeps the places of its fields, such as name and price, if they give back exactly what the AI saw. The AI is asked only where no rule fits, and to write the report from those few values. Tick "Report as plain tables" under a flow to leave the AI out of that too. If a button is gone, or a click does not lead where it used to, the AI redoes that one step and the flow remembers the new way. After each run you see how long it took, how often the AI was called and how many tokens it used. This works for flows made of steps (`[[step]]`), which is what teaching saves; flows written as `[[agent]]` always use the AI.
-- **Schedules:** open Schedule under a flow and choose times, such as `09:00, 17:30`, or every so many minutes, and the days. There you also choose what happens before steps such as buy or send: wait for you, go ahead, or refuse. Flows run while 9Flow is open and the computer is awake. A time missed by up to 12 hours is made up for once. A flow never starts while its last run is still going, and never starts over after a crash. On a Mac, closing the window keeps 9Flow running if a flow is scheduled; Quit ends it.
+- **Schedules:** open Schedule under a flow and choose times, such as `09:00, 17:30`, or every so many minutes, and the days. There you also choose what happens before steps such as buy or send: wait for you, go ahead, or refuse. Flows run while 9Flow is open, with or without a window, and the computer is awake. A time missed by up to 12 hours is made up for once. A flow never starts while its last run is still going, and never starts over after a crash.
+- **In the background (Mac):** close the window and 9Flow goes on in the menu bar if a flow is scheduled. Scheduled flows run there silently. The window opens by itself, on the right tab and without taking the keyboard, only when a flow fails or needs you, for example to allow a purchase. To watch a flow instead, tick "Show the window while it runs". The menu bar icon says what is running, and can stop them or quit.
+- **Start at login (Mac):** turn it on under Settings, and 9Flow starts in the menu bar when you sign in to your computer. It is off until you do. Settings also has "Keep the computer awake while a flow runs". It cannot wake a computer that sleeps, or one with its lid closed.
+- **Slow or no network:** a first page that does not open is tried again for up to about a minute, then the run stops and says why, without using the AI.
 - **Earlier runs:** each flow shows when it last ran, whether it worked, what it cost, and how many of its last ten runs worked. The full list is in `runs.jsonl`.
 - **Sign-ins** are kept between starts in the `profile` folder, which only your user account can open. 9Flow does not encrypt it, so turn on FileVault and do not share that folder. Sign-ins from a session that crashed are lost, because they are saved when 9Flow quits.
 - **Never twice:** if a page does not show whether a step such as buy or send worked, the run stops and tells you. It does not try again.
@@ -32,18 +38,17 @@ cargo run                            # the browser; run flows from the panel on 
 
 ## Use it from another agent (MCP)
 
-9Flow works on its own, and it is also an [MCP](https://modelcontextprotocol.io) server. Another agent can then open tabs, click, type and run your saved flows, while you watch each step in the window. Build it first with `cargo build`, then run one of these in the project folder:
+9Flow works on its own, and it is also an [MCP](https://modelcontextprotocol.io) server. Another agent can then open tabs, click, type and run your saved flows, while you watch each step in the window. Build it first with `cargo build`, then run one of these in the project folder. The other agent then uses the flows in your 9Flow folder; add `--home FOLDER` for another one:
 
 ```bash
-claude mcp add 9flow -- "$PWD/target/debug/9flow" mcp --home "$PWD"
-codex mcp add 9flow -- "$PWD/target/debug/9flow" mcp --home "$PWD"
+claude mcp add 9flow -- "$PWD/target/debug/9flow" mcp
+codex mcp add 9flow -- "$PWD/target/debug/9flow" mcp
 ```
 
 - The window opens when the other agent opens its first tab, and closes when that agent disconnects. While you have a 9Flow window of your own open on the same folder, it is a separate window without your sign-ins and schedules.
 - The same rules apply as for 9Flow's own agents. Questions such as "Click Buy now?" appear in the 9Flow window, and only you can answer them there.
 - Some clients give up on a step after a minute, before you may have answered. In Codex, raise `tool_timeout_sec` for this server. A step the client gave up on is dropped, even if you allow it later.
 - Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`. `--site example.com` limits it to that site, and `--read-only` makes it refuse steps such as buy or send.
-- `--home` is the folder with `flows/` and `reports/`.
 
 ## Planned features
 

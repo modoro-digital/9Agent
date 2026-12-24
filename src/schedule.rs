@@ -29,6 +29,9 @@ pub struct Schedule {
     pub days: Vec<Weekday>,
     #[serde(default)]
     pub paused: bool,
+    /// Shows the window while it runs. Otherwise the window only comes if something is wrong or the person is needed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show: bool,
     /// Who set it: the person, or the name an agent outside 9Flow gave.
     pub by: String,
     /// When it last started a run. At first, when it was set.
@@ -153,7 +156,7 @@ mod tests {
 
     fn daily(times: &[&str], last: DateTime<Local>) -> Schedule {
         let at = times.iter().map(|t| (*t).to_owned()).collect();
-        Schedule { at, every: None, days: vec![], paused: false, by: "you".into(), last }
+        Schedule { at, every: None, days: vec![], paused: false, show: false, by: "you".into(), last }
     }
 
     #[test]

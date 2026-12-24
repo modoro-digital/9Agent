@@ -36,6 +36,7 @@ const MOVES_MAX: u8 = 3;
 const RETRY: Duration = Duration::from_millis(300);
 
 /// The person said no.
+pub const GONE: &str = "That element is not on the page now. Call read_page.";
 pub const REFUSED: &str = "The person did not allow this. Do not try it another way.";
 pub const READ_ONLY: &str = "This agent may only read, so this step is not allowed. Go on without it.";
 
@@ -118,6 +119,7 @@ pub struct AgentInfo {
     pub started: Instant,
     /// Who started the run: "you", "schedule", or an agent outside 9Flow.
     pub by: String,
+    pub flow_name: String,
     /// See `Flow::version`.
     pub version: u64,
     pub used: Usage,
@@ -139,6 +141,7 @@ impl AgentInfo {
             state: State::Working,
             started: Instant::now(),
             by: "you".into(),
+            flow_name: String::new(),
             version: 0,
             used: Usage::default(),
             cost: None,
@@ -477,7 +480,7 @@ impl Tab {
         if let Some(error) = page["error"].as_str() {
             // The page can forge this answer, so its own words never reach the model.
             return self.finish(Err(match error {
-                "gone" => "That element is not on the page now. Call read_page.",
+                "gone" => GONE,
                 "several" => "More than one element has those words.",
                 "changed" => "That element now says something else. Call read_page.",
                 "covered" => "That element is covered by something else, such as a banner.",
@@ -529,7 +532,7 @@ impl Tab {
             && !matches!(target, Target::Id(_))
         {
             if matches!(target, Target::Named { label: wanted, .. } if *wanted != label) {
-                return self.finish(Err("That element is not on the page now. Call read_page.".into()));
+                return self.finish(Err(GONE.into()));
             }
             // From here on it is this very element, even if the page grows another with the same words.
             *target = Target::Id(page["id"].as_u64().unwrap_or(0) as usize);

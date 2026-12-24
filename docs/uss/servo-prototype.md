@@ -144,3 +144,15 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
     27,332, because no simple rule finds a story's comments there, so the AI still opens them.
   - About 4,000 of the 4,365 tokens are what Codex sends with every call.
   - A rule can still be wrong in a way that one page does not show, for example if a list later mixes in adverts.
+- 2026-12-24: Scheduled flows run without a window (`background.rs`), start at login (`login.rs`), menu bar icon, keep-awake
+  switch, the chosen logo, and an own data folder in `~/Library/Application Support/9Flow`.
+  - A test page saw the same thing without a window as with one: visible, focused, same size, 92 animation frames in 3 s
+    against 98. A due flow ran in 3 s with no AI and no window on screen.
+  - A purchase that needs a yes, and a site that could not be reached, each brought the window up. The program in front
+    kept the keyboard. The Mac's screen was locked during these tests, so nobody has looked at the menu bar icon yet.
+  - Two fixes on the way: an element that appears late is waited for, up to 8 s, instead of asking the AI (28,694 tokens
+    before, 0 after), and a first page that does not open is tried again three times, then the run stops without the AI.
+  - A waiting question no longer keeps the computer awake.
+  - Not tested: a real login, the menu bar icon by eye and by click, closing the window by hand.
+- 2026-12-24: Ninth review. Words from a website cannot form pictures, links or cells in a table report. A step with
+  consequences must end on exactly the page it did before, even if a rule chose it.

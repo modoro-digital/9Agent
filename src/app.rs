@@ -28,6 +28,8 @@ use winit::window::{UserAttentionType, Window, WindowId};
 
 use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
 use crate::approvals;
+#[cfg(target_os = "macos")]
+use crate::background::Background;
 use crate::flow::{self, Flow};
 use crate::guard;
 use crate::history;
@@ -35,7 +37,7 @@ use crate::limits::{self, Limits};
 use crate::profile::{self, Profile};
 use crate::replay;
 use crate::schedule;
-use crate::settings::{self, Settings};
+use crate::settings;
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
 use crate::{AppEvent, Start, Waker};
@@ -136,6 +138,12 @@ struct Browser {
     mouse: DevicePoint,
     modifiers: Modifiers,
     shots: Option<Shots>,
+    /// Since when there is no window to see.
+    hidden_since: Option<Instant>,
+    drawn: Instant,
+    /// Only in the person's own 9Flow.
+    #[cfg(target_os = "macos")]
+    background: Option<Background>,
     /// When to look for scheduled flows again.
     due_check: Instant,
     /// Let go only after Servo has written to it.
@@ -167,10 +175,10 @@ impl ApplicationHandler<AppEvent> for App {
         if self.browser.is_some() {
             return;
         }
-        let mut browser = Browser::open(event_loop, &self.proxy, &self.runtime, !matches!(self.start, Start::Mcp));
+        let mut browser = Browser::open(event_loop, &self.proxy, &self.runtime, &self.start);
         match std::mem::replace(&mut self.start, Start::Home) {
             Start::Flow(flow) => browser.run_flow_from_window(flow, &self.runtime, &self.proxy),
-            Start::Mcp => {}
+            Start::Mcp | Start::Background => {}
             Start::Home => drop(browser.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
         }
         self.browser = Some(browser);
@@ -187,6 +195,11 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Quit => event_loop.exit(),
+            AppEvent::Show => b.show(true),
+            // A start in the background also counts as coming to the front.
+            AppEvent::Activated if b.hidden_since.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) => b.show(true),
+            AppEvent::Activated => {}
+            AppEvent::StopFlows => b.stop_flows(),
             AppEvent::OpenTab { name, url, limits, reply } => {
                 let result = if b.tabs.len() >= TABS_MAX {
                     Err(format!("{TABS_MAX} tabs are open already. Close one first."))
@@ -282,6 +295,11 @@ impl ApplicationHandler<AppEvent> for App {
         }
         if b.tabs.iter().filter(|t| t.waits_for_person()).count() > waiting {
             // The person is often in another program while agents work.
+            let needy =
+                b.tabs.iter().find(|t| t.waits_for_person() && t.agent.as_ref().is_some_and(|a| a.by == SCHEDULE));
+            if let Some(id) = needy.map(|t| t.id) {
+                b.show_problem(id);
+            }
             b.window.request_user_attention(Some(UserAttentionType::Critical));
             if !b.window.has_focus() {
                 notify("A flow is waiting for you in 9Flow.");
@@ -297,6 +315,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         b.watch_lesson();
         b.run_due(&self.runtime, &self.proxy);
+        b.keep_going();
         let now = Instant::now();
         let busy = b.tabs.iter().any(Tab::animating);
         if busy {
@@ -324,11 +343,10 @@ impl ApplicationHandler<AppEvent> for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(b) = &mut self.browser else { return };
         match event {
-            // Schedules only run while 9Flow does. Quit still ends it.
+            // Schedules only run while 9Flow does. It goes on in the menu bar, where Quit ends it.
             #[cfg(target_os = "macos")]
             WindowEvent::CloseRequested if b.shell.schedules.values().any(|s| !s.paused) => {
-                b.shell.notice = Some("Still open, because flows are scheduled. Choose Quit 9Flow to end it.".into());
-                b.window.set_minimized(true);
+                b.hide();
             }
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
@@ -351,11 +369,16 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 impl Browser {
-    /// `own` is false if an agent outside started 9Flow, not the person.
-    fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, runtime: &Handle, own: bool) -> Self {
+    fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, runtime: &Handle, start: &Start) -> Self {
+        // Not if an agent outside started it.
+        let own = !matches!(start, Start::Mcp);
+        let hidden = matches!(start, Start::Background);
         let window = event_loop
             .create_window(
-                Window::default_attributes().with_title("9Flow").with_inner_size(LogicalSize::new(1440., 900.)),
+                Window::default_attributes()
+                    .with_title("9Flow")
+                    .with_inner_size(LogicalSize::new(1440., 900.))
+                    .with_visible(!hidden),
             )
             .expect("could not open a window");
         window.set_ime_allowed(true);
@@ -416,6 +439,15 @@ impl Browser {
         if settings.claude_model.is_empty() {
             settings.claude_model = MODEL.into();
         }
+        #[cfg(target_os = "macos")]
+        let background = own.then(|| Background::start(proxy)).transpose().unwrap_or_else(|e| {
+            take(format!("No icon in the menu bar: {e}"));
+            None
+        });
+        #[cfg(target_os = "macos")]
+        if own && let Err(e) = crate::login::refresh() {
+            take(format!("9Flow may not start at login: {e}"));
+        }
         let opts = servo::Opts { config_dir: profile.as_ref().map(|p| p.dir.clone()), ..Default::default() };
         let servo = ServoBuilder::default().opts(opts).preferences(preferences).event_loop_waker(waker).build();
         let shell = Shell {
@@ -431,6 +463,8 @@ impl Browser {
             provider,
             gpt_model: settings.gpt_model.clone(),
             settings,
+            #[cfg(target_os = "macos")]
+            at_login: crate::login::is_on(),
             schedules,
             runs: history::load(home),
             flows: flow::load_dir(Path::new("flows")),
@@ -450,6 +484,10 @@ impl Browser {
             next_id: 1,
             runs: 0,
             due_check: Instant::now(),
+            hidden_since: hidden.then(Instant::now),
+            drawn: Instant::now(),
+            #[cfg(target_os = "macos")]
+            background,
             page_size: window.inner_size(),
             window,
             page: None,
@@ -567,8 +605,84 @@ impl Browser {
         tab.log(line);
         tab.log(cost);
         tab.stop(state);
+        if run.as_ref().is_some_and(|r| r.by == SCHEDULE && r.error.is_some()) {
+            self.show_problem(id);
+        }
         if let Some(run) = run {
             self.write_down(run);
+        }
+    }
+
+    fn hide(&mut self) {
+        self.window.set_visible(false);
+        self.hidden_since = Some(Instant::now());
+        #[cfg(target_os = "macos")]
+        crate::background::in_dock(false);
+    }
+
+    /// `front` also gives it the keyboard, which only the person may ask for.
+    fn show(&mut self, front: bool) {
+        if self.tabs.is_empty() {
+            self.open_tab(Url::parse(HOME).expect("HOME is a valid address"));
+        }
+        #[cfg(target_os = "macos")]
+        if self.hidden_since.is_some() {
+            crate::background::in_dock(true);
+        }
+        self.hidden_since = None;
+        if front {
+            self.window.set_visible(true);
+            self.window.set_minimized(false);
+            self.window.focus_window();
+        } else {
+            #[cfg(target_os = "macos")]
+            crate::background::show_quietly(&self.window);
+            #[cfg(not(target_os = "macos"))]
+            self.window.set_visible(true);
+        }
+        self.window.request_redraw();
+    }
+
+    /// Lets the person see where a flow that ran by itself has stopped.
+    fn show_problem(&mut self, id: u64) {
+        // In a window they already have open, they may be in the middle of something else.
+        if self.hidden_since.is_some() {
+            self.select(id);
+        }
+        self.show(false);
+    }
+
+    fn stop_flows(&mut self) {
+        for tab in &mut self.tabs {
+            if tab.agent.as_ref().is_some_and(|a| a.task.is_some() && !a.state.is_over()) {
+                tab.log("Stopped by you".into());
+                tab.stop(State::Stopped);
+            }
+        }
+    }
+
+    /// What drawing does otherwise. macOS does not ask for that while the window cannot be seen, and pages would stand
+    /// still.
+    fn keep_going(&mut self) {
+        if self.hidden_since.is_some() || self.drawn.elapsed() > Duration::from_millis(100) {
+            let repaint = self.inbox.repaint.take();
+            for webview in repaint {
+                webview.paint();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(background) = &mut self.background {
+            use crate::background::Need;
+            let running = self.tabs.iter().filter_map(|t| t.agent.as_ref()).filter(|a| !a.state.is_over());
+            let running: Vec<_> = running.map(|a| a.flow_name.as_str()).collect();
+            // A question may wait all night, and the computer need not be awake for it.
+            let works = |t: &Tab| t.agent.as_ref().is_some_and(|a| !a.state.is_over()) && !t.waits_for_person();
+            let need = match (!self.tabs.iter().any(works), self.shell.settings.let_sleep) {
+                (false, false) => Need::Awake,
+                (true, _) if self.shell.schedules.is_empty() => Need::Nothing,
+                _ => Need::Speed,
+            };
+            background.update(&running, need);
         }
     }
 
@@ -606,6 +720,7 @@ impl Browser {
             schedule.last = now;
             // Its file was deleted or renamed, and trying again every day would only repeat that.
             schedule.paused = !path.exists();
+            let watch = schedule.show;
             let marked = schedule::save(Path::new(""), &path, Some(schedule.clone()));
             self.shell.schedules.insert(path.clone(), schedule);
             let started = marked.and_then(|()| {
@@ -615,8 +730,12 @@ impl Browser {
                 // The person goes on with what they had in front.
                 let (active, grid) = (self.shell.active, self.shell.grid);
                 let result = self.run_flow(flow::load(&path)?, SCHEDULE, runtime, proxy);
-                self.select(active);
-                self.shell.grid = grid;
+                if watch && self.hidden_since.is_some() {
+                    self.show(false);
+                } else if self.tabs.iter().any(|t| t.id == active) {
+                    self.select(active);
+                    self.shell.grid = grid;
+                }
                 result
             });
             if let Err(e) = started {
@@ -715,6 +834,7 @@ impl Browser {
                 agent.flow_file = flow.path.clone();
                 agent.by = by.to_owned();
                 agent.version = version;
+                agent.flow_name = flow.name.clone();
                 agent.task = Some(task.abort_handle());
             }
             if let Some(tab) = self.tab(id) {
@@ -925,12 +1045,12 @@ impl Browser {
                     Err(e) => Some(format!("Not scheduled: {e}")),
                 };
             }
-            Cmd::SaveModel => {
-                let settings = Settings {
-                    provider: Some(self.shell.provider),
-                    claude_model: self.shell.model.trim().into(),
-                    gpt_model: self.shell.gpt_model.trim().into(),
-                };
+            #[cfg(target_os = "macos")]
+            Cmd::StartAtLogin(on) => {
+                self.shell.notice = crate::login::set(on).err().map(|e| format!("Not changed: {e}"));
+                self.shell.at_login = crate::login::is_on();
+            }
+            Cmd::SaveSettingsOfApp(settings) => {
                 let saved = settings::save(Path::new(""), &settings);
                 self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
                 self.shell.settings = settings;
@@ -964,6 +1084,7 @@ impl Browser {
     }
 
     fn draw(&mut self) {
+        self.drawn = Instant::now();
         let repaint = self.inbox.repaint.take();
         for webview in repaint {
             webview.paint();
