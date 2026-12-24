@@ -1,6 +1,6 @@
 # 9Agent
 
-An AI browser for macOS and Windows, written in Rust. Describe a goal in plain language; 9Agent plans the steps, works across websites and apps, and returns the result.
+A free, open-source AI browser for macOS and Windows, written in Rust and built for the community. Describe a goal in plain language; 9Agent plans the steps, works across websites and apps, and returns the result.
 
 > **Status:** just started. This repository has no source code or installable build yet. The features below are design goals and do not work today.
 
@@ -24,6 +24,10 @@ An AI browser for macOS and Windows, written in Rust. Describe a goal in plain l
 Browser agents can misread complex layouts, repeat steps, or stop at a CAPTCHA. Malicious web pages can also try to take control of an agent (prompt injection). Supervise the agent while it runs, especially before it sends, posts, or pays for anything.
 
 When collecting data about people or companies, follow each site's terms and the privacy laws that apply. Test only websites and software you own or have permission to test.
+
+## Community
+
+9Agent is a community project, not a commercial product. Ideas, bug reports, and contributions are welcome through [GitHub Issues](https://github.com/modoro-digital/9Agent/issues) and pull requests.
 
 ## Development
 
