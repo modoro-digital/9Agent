@@ -17,7 +17,8 @@ cargo run                            # the browser; run flows from the panel on 
 
 - **Flows** are files in `flows/`: a start page and steps in plain words for each agent. Agents in one flow work at the same time, each in its own tab with its own cursor.
 - **Reports** are saved as Markdown in `reports/`.
-- **Model:** flows with steps use Claude. Enter your API key under Model in the panel, or set `ANTHROPIC_API_KEY`. Each run is billed to your account, and the pages an agent reads are sent to the model.
+- **Model:** choose GPT or Claude under "Run on". GPT uses your ChatGPT plan through the [Codex CLI](https://developers.openai.com/codex/cli): install it and sign in with `codex login`, no API key needed. Claude uses your API key: enter it under Model, or set `ANTHROPIC_API_KEY`, and each run is billed to your account. Either way, the pages an agent reads are sent to the model.
+- **Motion:** each flow is either Natural (smooth, with pauses, easy to follow) or Fast, with a speed from 0.5 to 3. Set it in the panel, or in the flow file: `motion = { style = "fast", speed = 1.5 }`. It is there for you to watch; it is not a way past bot checks.
 - **You stay in charge:** an agent asks before clicks such as buy, send or delete, cannot fill in passwords or card details, and stops at a CAPTCHA for you to complete. Google Search sometimes shows one.
 
 ## Use it from another agent (MCP)

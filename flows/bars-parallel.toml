@@ -1,16 +1,16 @@
-name = "Quán bar 3 khu"
+name = "Bars in three areas"
 
 [[agent]]
-name = "Quận 1"
+name = "District 1"
 start = "https://duckduckgo.com/html/"
-steps = ["Tìm: quán bar Quận 1 TP HCM.", "Mở 2 đến 3 kết quả tốt.", "Lưu báo cáo 5 quán: tên, địa chỉ, giờ mở cửa, mức giá, link nguồn."]
+steps = ["Search for bars in District 1, Ho Chi Minh City.", "Open 2 or 3 good results.", "Save a report of 5 bars: name, address, opening hours, price range, source link."]
 
 [[agent]]
-name = "Quận 3"
+name = "District 3"
 start = "https://duckduckgo.com/html/"
-steps = ["Tìm: quán bar Quận 3 TP HCM.", "Mở 2 đến 3 kết quả tốt.", "Lưu báo cáo 5 quán: tên, địa chỉ, giờ mở cửa, mức giá, link nguồn."]
+steps = ["Search for bars in District 3, Ho Chi Minh City.", "Open 2 or 3 good results.", "Save a report of 5 bars: name, address, opening hours, price range, source link."]
 
 [[agent]]
-name = "Thảo Điền"
+name = "Thao Dien"
 start = "https://duckduckgo.com/html/"
-steps = ["Tìm: quán bar Thảo Điền TP HCM.", "Mở 2 đến 3 kết quả tốt.", "Lưu báo cáo 5 quán: tên, địa chỉ, giờ mở cửa, mức giá, link nguồn."]
+steps = ["Search for bars in Thao Dien, Ho Chi Minh City.", "Open 2 or 3 good results.", "Save a report of 5 bars: name, address, opening hours, price range, source link."]

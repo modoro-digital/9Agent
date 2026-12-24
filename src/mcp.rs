@@ -40,11 +40,13 @@ pub struct Server {
     proxy: watch::Receiver<Option<Proxy>>,
     /// Local sites the person allowed on the command line.
     allow: crate::Allow,
+    /// The person named the folder with their flows.
+    home: bool,
 }
 
 impl Server {
-    pub fn new(open: mpsc::Sender<()>, proxy: watch::Receiver<Option<Proxy>>, allow: crate::Allow) -> Self {
-        Self { open, proxy, allow }
+    pub fn new(open: mpsc::Sender<()>, proxy: watch::Receiver<Option<Proxy>>, allow: crate::Allow, home: bool) -> Self {
+        Self { open, proxy, allow, home }
     }
 
     /// Serves until the other agent disconnects, then closes the browser.
@@ -69,12 +71,7 @@ impl Server {
         }
         if name == "open_tab" {
             let url = crate::web_url(args.get("url").and_then(Value::as_str).ok_or("\"url\" must be text")?)?;
-            if !crate::agent_may_load(&url, &self.allow) {
-                return Err(format!(
-                    "{url} is a local or private address. The person can allow it by starting 9Agent with: mcp --allow {}",
-                    url.origin().ascii_serialization()
-                ));
-            }
+            self.check(&url)?;
             let name = args.get("name").and_then(Value::as_str).unwrap_or("Agent").chars().take(24).collect();
             let proxy = self.window().await?;
             let (reply, tab) = oneshot::channel();
@@ -85,14 +82,19 @@ impl Server {
         }
         match name {
             "list_flows" => {
-                let names = saved_flows().map(|f| format!("{} ({} agents)", f.name, f.agents.len()));
+                let names = self.saved_flows().map(|f| format!("{} ({} agents)", f.name, f.agents.len()));
                 let names: Vec<_> = names.collect();
                 return if names.is_empty() { Err(NO_FLOWS.into()) } else { Ok(names.join("\n")) };
             }
             "run_flow" => {
                 let wanted =
                     args.get("flow").and_then(Value::as_str).ok_or("\"flow\" must be a name from list_flows")?;
-                let flow = saved_flows().find(|f| f.name == wanted).ok_or("No flow has that name. Call list_flows.")?;
+                let flow =
+                    self.saved_flows().find(|f| f.name == wanted).ok_or("No flow has that name. Call list_flows.")?;
+                // A flow's start page is trusted when the person runs it. Here another agent does.
+                for spec in &flow.agents {
+                    self.check(&crate::web_url(&spec.start)?)?;
+                }
                 let proxy = self.window().await?;
                 let (reply, started) = oneshot::channel();
                 send(&proxy, AppEvent::RunFlow(flow, reply))?;
@@ -130,6 +132,23 @@ impl Server {
         }
     }
 
+    /// Read afresh each time, so edits count at once. Broken files show in the 9Agent window.
+    /// Without --home the folder is whichever one the other agent started in, which the person did not choose.
+    fn saved_flows(&self) -> impl Iterator<Item = Flow> {
+        let flows = if self.home { flow::load_dir(std::path::Path::new("flows")) } else { vec![] };
+        flows.into_iter().filter_map(|(_, flow)| flow.ok())
+    }
+
+    fn check(&self, url: &url::Url) -> Result<(), String> {
+        if crate::agent_may_load(url, &self.allow) {
+            return Ok(());
+        }
+        let origin = url.origin().ascii_serialization();
+        Err(format!(
+            "{url} is a local or private address. The person can allow it by starting 9Agent with: mcp --allow {origin}"
+        ))
+    }
+
     async fn window(&self) -> Result<Proxy, String> {
         // Later requests find the main thread already busy with the window; that is fine.
         let _ = self.open.send(());
@@ -157,11 +176,6 @@ async fn act(proxy: &Proxy, tab: u64, action: Action) -> Result<String, String> 
     let (reply, answer) = oneshot::channel();
     send(proxy, AppEvent::Step { tab, action, reply })?;
     answer.await.map_err(|_| "The tab was closed or stopped by the person")?
-}
-
-/// Read afresh each time, so edits count at once. Broken files show in the 9Agent window.
-fn saved_flows() -> impl Iterator<Item = Flow> {
-    flow::load_dir(std::path::Path::new("flows")).into_iter().filter_map(|(_, flow)| flow.ok())
 }
 
 fn tools() -> Vec<Tool> {
@@ -242,12 +256,16 @@ impl ServerHandler for Server {
             result = self.call(&request.name, request.arguments.unwrap_or_default()) => result,
             () = context.ct.cancelled() => Err("Cancelled".into()),
         };
-        Ok(match result {
-            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-            Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
-        }
-        .into())
+        Ok(reply(result))
     }
+}
+
+pub fn reply(result: Result<String, String>) -> CallToolResponse {
+    match result {
+        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
+    }
+    .into()
 }
 
 #[cfg(test)]
@@ -261,7 +279,7 @@ mod tests {
     fn call(name: &str, args: Value) -> Result<String, String> {
         let (open, opened) = mpsc::channel();
         let (_keep, proxy) = watch::channel(None);
-        let server = Server::new(open, proxy, Arc::new([Url::parse("http://localhost:3000").unwrap()]));
+        let server = Server::new(open, proxy, Arc::new([Url::parse("http://localhost:3000").unwrap()]), false);
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let result = runtime.block_on(server.call(name, args.as_object().unwrap().clone()));
         assert!(opened.try_recv().is_err(), "a refused call must not open the window");

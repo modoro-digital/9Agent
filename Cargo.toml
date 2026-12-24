@@ -28,13 +28,15 @@ egui-winit = "0.34.3"
 egui_glow = { version = "0.34.3", features = ["winit"] }
 # Official Claude SDK. Async only, so agents run on a small Tokio runtime.
 anthropic = "0.5"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync"] }
 # Official MCP SDK: other agents drive the browser through it.
 rmcp = { version = "3.17", default-features = false, features = ["base64", "server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Flow files.
 toml = "0.9"
+# Changes a setting in a flow file without losing the person's comments and layout.
+toml_edit = "0.25"
 
 [dev-dependencies]
 anthropic = { version = "0.5", features = ["test-util"] }

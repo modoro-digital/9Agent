@@ -25,7 +25,7 @@ use winit::keyboard::{Key as WinitKey, NamedKey as WinitNamed};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{UserAttentionType, Window, WindowId};
 
-use crate::agent::{self, Brain, Msg};
+use crate::agent::{self, Brain, Msg, Provider};
 use crate::flow::{self, Flow};
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
@@ -169,7 +169,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::FlowStatus(reply) => {
                 let lines = b.tabs.iter().filter_map(|t| {
                     let agent = t.agent.as_ref().filter(|a| a.task.is_some())?;
-                    Some(format!("{}: {}", agent.name, agent.state))
+                    Some(format!("{}: {}", agent.name, agent.state.summary()))
                 });
                 let _ = reply.send(lines.collect::<Vec<_>>().join("\n"));
             }
@@ -289,6 +289,13 @@ impl Browser {
             active: 0,
             key: String::new(),
             model: MODEL.into(),
+            // Codex needs no key, so it is the better start for someone who has not set one.
+            provider: if std::env::var_os("ANTHROPIC_API_KEY").is_none() && on_path("codex") {
+                Provider::Codex
+            } else {
+                Provider::Claude
+            },
+            gpt_model: String::new(),
             flows: flow::load_dir(Path::new("flows")),
             notice: None,
             cmds: vec![],
@@ -396,8 +403,12 @@ impl Browser {
             return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
         }
         // All or nothing: a missing key must not leave half the agents running.
-        let (key, model) = (self.shell.key.trim(), self.shell.model.trim());
-        let brains: Result<Vec<_>, _> = flow.agents.iter().map(|spec| Brain::new(spec, key, model)).collect();
+        let (provider, key) = (self.shell.provider, self.shell.key.trim());
+        let model = match provider {
+            Provider::Claude => self.shell.model.trim(),
+            Provider::Codex => self.shell.gpt_model.trim(),
+        };
+        let brains: Result<Vec<_>, _> = flow.agents.iter().map(|spec| Brain::new(spec, provider, key, model)).collect();
         let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Agent window."))?;
         let many = flow.agents.len() > 1;
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
@@ -406,6 +417,9 @@ impl Browser {
             let task = runtime.spawn(agent::run(id, flow.name.clone(), spec.name, brain, proxy.clone()));
             if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
                 agent.task = Some(task.abort_handle());
+            }
+            if let Some(tab) = self.tab(id) {
+                tab.motion = flow.motion;
             }
         }
         self.shell.grid = many;
@@ -442,6 +456,9 @@ impl Browser {
             }
             Cmd::Select(id) => self.select(id),
             Cmd::Close(id) => self.close(id),
+            Cmd::SaveMotion(path, motion) => {
+                self.shell.notice = flow::save_motion(&path, motion).err().map(|e| format!("Motion not saved: {e}"));
+            }
             Cmd::Run(flow) => self.run_flow_from_window(flow, runtime, proxy),
             Cmd::Answer(id, yes) => {
                 if let Some(tab) = self.tab(id) {
@@ -673,6 +690,10 @@ fn page_key(event: &KeyEvent) -> Option<Key> {
         WinitNamed::PageDown => NamedKey::PageDown,
         _ => return None,
     }))
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
 /// Address bar text: an address if it looks like one, else a search.

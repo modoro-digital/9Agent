@@ -2,7 +2,7 @@
 name = "Demo"
 
 [[agent]]
-name = "Tìm kiếm"
+name = "Search"
 start = "https://duckduckgo.com/html/"
 steps = []
 script = [

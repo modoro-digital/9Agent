@@ -18,7 +18,7 @@ use crate::AppEvent;
 use crate::flow::{AgentSpec, ScriptStep};
 
 /// Each step is a paid model call, so a confused agent must run out.
-const MAX_STEPS: usize = 40;
+pub const MAX_STEPS: usize = 40;
 const REPORT_DIR: &str = "reports";
 
 const SYSTEM: &str = "You operate one tab of the 9Agent browser for a person who is watching. \
@@ -51,8 +51,21 @@ pub struct ToolCall {
 
 type ToolResult = (String, Result<String, String>);
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Provider {
+    /// Claude, with the person's API key.
+    Claude,
+    /// GPT, through the Codex CLI and the person's ChatGPT sign-in.
+    Codex,
+}
+
 /// Where decisions come from. Add a variant to support another model provider.
 pub enum Brain {
+    /// Codex runs the whole conversation itself. See `codex.rs`.
+    Codex {
+        prompt: String,
+        model: String,
+    },
     Claude {
         client: Box<anthropic::Client>,
         params: Box<MessageCreateParams>,
@@ -65,9 +78,13 @@ pub enum Brain {
 }
 
 impl Brain {
-    pub fn new(spec: &AgentSpec, key: &str, model: &str) -> Result<Self, String> {
+    pub fn new(spec: &AgentSpec, provider: Provider, key: &str, model: &str) -> Result<Self, String> {
         if !spec.script.is_empty() {
             return Ok(Self::Script { steps: spec.script.clone().into_iter(), page: String::new() });
+        }
+        if provider == Provider::Codex {
+            let prompt = format!("{SYSTEM} The tools are those of the MCP server \"tab\".\n\n{}", task(spec));
+            return Ok(Self::Codex { prompt, model: model.into() });
         }
         let mut builder = anthropic::ClientBuilder::from_env();
         if !key.is_empty() {
@@ -78,9 +95,7 @@ impl Brain {
     }
 
     fn claude(client: anthropic::Client, spec: &AgentSpec, model: &str) -> Result<Self, String> {
-        let steps: String = spec.steps.iter().enumerate().map(|(i, s)| format!("{}. {s}\n", i + 1)).collect();
-        let task = format!("Your tab is open at {}. Steps:\n{steps}", spec.start);
-        let mut params = MessageCreateParams::new(model, [MessageParam::user(task)], 16000)
+        let mut params = MessageCreateParams::new(model, [MessageParam::user(task(spec))], 16000)
             .system(SYSTEM)
             .cache_control(CacheControl::ephemeral())
             .output_config(OutputConfig::new().effort(EffortLevel::Medium));
@@ -93,6 +108,7 @@ impl Brain {
 
     async fn next(&mut self, results: Vec<ToolResult>) -> Result<ToolCall, String> {
         match self {
+            Self::Codex { .. } => Err("Codex chooses its own steps".into()),
             Self::Script { steps, page } => {
                 if let Some((_, Ok(text))) = results.into_iter().next() {
                     *page = text;
@@ -141,6 +157,11 @@ impl Brain {
             }
         }
     }
+}
+
+fn task(spec: &AgentSpec) -> String {
+    let steps: String = spec.steps.iter().enumerate().map(|(i, s)| format!("{}. {s}\n", i + 1)).collect();
+    format!("Your tab is open at {}. Steps:\n{steps}", spec.start)
 }
 
 fn model_error(error: CallError) -> String {
@@ -221,27 +242,54 @@ async fn steps(
     brain: &mut Brain,
     proxy: &EventLoopProxy<AppEvent>,
 ) -> Result<PathBuf, String> {
+    if let Brain::Codex { prompt, model } = brain {
+        #[cfg(unix)]
+        return crate::codex::run(tab, flow, name, prompt, model, proxy).await;
+        #[cfg(not(unix))]
+        return Err(format!("Codex does not work on Windows yet ({} {})", prompt.len(), model));
+    }
     let mut results = vec![];
     for _ in 0..MAX_STEPS {
         let call = brain.next(std::mem::take(&mut results)).await?;
-        let outcome = match parse_action(&call) {
-            Ok(None) => {
-                let md = call.input["markdown"].as_str().unwrap_or_default();
-                if !md.trim().is_empty() {
-                    return save_report(Path::new(REPORT_DIR), flow, name, md);
-                }
-                Err("The report is empty".into())
-            }
-            Ok(Some(action)) => {
-                let (reply, answer) = oneshot::channel();
-                proxy.send_event(AppEvent::Agent(tab, Msg::Act { action, reply })).map_err(|_| "The window closed")?;
-                answer.await.map_err(|_| "The tab closed")?
-            }
-            Err(e) => Err(e),
-        };
-        results.push((call.id, outcome));
+        match carry_out(tab, flow, name, &call, proxy).await {
+            Outcome::Saved(path) => return Ok(path),
+            Outcome::Answer(answer) => results.push((call.id, answer)),
+        }
     }
-    Err(format!("Stopped after {MAX_STEPS} steps without a report"))
+    Err(out_of_steps())
+}
+
+pub fn out_of_steps() -> String {
+    format!("Stopped after {MAX_STEPS} steps without a report")
+}
+
+pub enum Outcome {
+    /// For the model: the page, or why the step was not done.
+    Answer(Result<String, String>),
+    Saved(PathBuf),
+}
+
+/// Does one tool call in the agent's tab, or saves its report.
+pub async fn carry_out(tab: u64, flow: &str, name: &str, call: &ToolCall, proxy: &EventLoopProxy<AppEvent>) -> Outcome {
+    let action = match parse_action(call) {
+        Ok(Some(action)) => action,
+        Ok(None) => {
+            let markdown = call.input["markdown"].as_str().unwrap_or_default();
+            if markdown.trim().is_empty() {
+                return Outcome::Answer(Err("The report is empty".into()));
+            }
+            return match save_report(Path::new(REPORT_DIR), flow, name, markdown) {
+                Ok(path) => Outcome::Saved(path),
+                Err(e) => Outcome::Answer(Err(format!("Could not save the report: {e}"))),
+            };
+        }
+        Err(e) => return Outcome::Answer(Err(e)),
+    };
+    let (reply, answer) = oneshot::channel();
+    if proxy.send_event(AppEvent::Agent(tab, Msg::Act { action, reply })).is_err() {
+        return Outcome::Answer(Err("The window closed".into()));
+    }
+    Outcome::Answer(answer.await.unwrap_or_else(|_| Err("The tab closed".into())))
 }
 
 fn save_report(dir: &Path, flow: &str, name: &str, markdown: &str) -> Result<PathBuf, String> {

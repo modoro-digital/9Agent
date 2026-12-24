@@ -1,11 +1,11 @@
-name = "Quán bar"
+name = "Bars"
 
 [[agent]]
 name = "Google"
 start = "https://www.google.com/"
 steps = [
-  "Tìm trên Google: quán bar ở Quận 1, TP. Hồ Chí Minh.",
-  "Mở vài kết quả tốt nhất và đọc nội dung.",
-  "Tổng hợp 10 quán: tên, địa chỉ, giờ mở cửa, mức giá, điểm nổi bật và link nguồn.",
-  "Lưu thành báo cáo, mở đầu bằng 3 quán đáng đi nhất.",
+  "Search Google for bars in District 1, Ho Chi Minh City.",
+  "Open two or three of the best results and read them.",
+  "List 10 bars: name, address, opening hours, price range, what stands out, and a link to the source.",
+  "Save this as a report that opens with the 3 bars most worth a visit.",
 ]

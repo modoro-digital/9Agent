@@ -44,7 +44,8 @@
     store.next = next;
     const text = (document.body ? document.body.innerText : "").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n");
     // Detected so the agent can stop for a person. 9Agent never tries to solve or avoid one.
-    const captcha = location.pathname.startsWith("/sorry/") ||
+    // On a page with real content it only guards a form (or is a site-wide badge), so reading can go on.
+    const captcha = location.pathname.startsWith("/sorry/") || text.length < 1500 &&
       [...document.querySelectorAll("iframe[src*='recaptcha/api2/anchor'],iframe[src*='hcaptcha.com'],iframe[src*='challenges.cloudflare.com']")]
         .some((f) => { const r = f.getBoundingClientRect(); return r.width > 200 && r.height > 50; });
     return JSON.stringify({
@@ -76,7 +77,7 @@
     Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "method").get.call(e.form));
   const searchForm = e.form && (e.form.getAttribute("role") === "search" || !!e.form.querySelector("[name=q],[type=search]"));
   return JSON.stringify({
-    x, y, label: label(e) || name, link: e.tagName === "A", secret: secret(e),
+    x, y, label: label(e) || name, unnamed: !label(e), link: e.tagName === "A", secret: secret(e),
     editable: e.tagName === "TEXTAREA" || (e.tagName === "INPUT" &&
       /^(text|search|email|url|tel|number|date|time|month|week|datetime-local|password)$/.test(e.type)),
     // Searching changes nothing, so it needs no approval, whichever method the site uses.

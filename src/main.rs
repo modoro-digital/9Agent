@@ -3,14 +3,19 @@
 //! main.rs   start-up          app.rs   window, tabs, input
 //! tab.rs    one page + one agent's cursor and current action
 //! agent.rs  model loop        flow.rs  flow files       ui.rs  toolbar and agent panel
+//! codex.rs  GPT through the Codex CLI
+//! motion.rs how the cursor moves and types
 //! mcp.rs    lets agents outside 9Agent work its tabs
 //!
 //! Left out on purpose, for now: schedules, bookmarks, history, downloads, extensions.
 
 mod agent;
 mod app;
+#[cfg(unix)]
+mod codex;
 mod flow;
 mod mcp;
+mod motion;
 mod tab;
 mod ui;
 
@@ -113,11 +118,18 @@ pub enum Start {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    if let [_, mode, socket] = &std::env::args().collect::<Vec<_>>()[..]
+        && mode == "bridge"
+    {
+        return Ok(codex::bridge(socket)?);
+    }
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| "a TLS provider is already installed")?;
     let mut start = Start::Home;
     let mut allow = vec![];
+    let mut home = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), &start) {
@@ -128,7 +140,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("mcp", Start::Home) => start = Start::Mcp,
             ("--allow", Start::Mcp) => allow.push(web_url(&args.next().ok_or("--allow needs an address")?)?),
             // Another agent starts us in its own folder, not where the flows are.
-            ("--home", _) => std::env::set_current_dir(args.next().ok_or("--home needs a folder")?)?,
+            ("--home", _) => {
+                std::env::set_current_dir(args.next().ok_or("--home needs a folder")?)?;
+                home = true;
+            }
             _ => return Err(format!("unexpected option {arg}\n{USAGE}").into()),
         }
     }
@@ -137,7 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(start, Start::Mcp) {
         let (open, opened) = mpsc::channel();
         let (sender, receiver) = watch::channel(None);
-        runtime.spawn(mcp::Server::new(open, receiver, allow.into()).run());
+        runtime.spawn(mcp::Server::new(open, receiver, allow.into(), home).run());
         // The window needs the main thread. Wait here for the first tab, or for the other agent to leave.
         if opened.recv().is_err() {
             return Ok(());
@@ -150,8 +165,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sender.send_replace(Some(event_loop.create_proxy()));
     }
     event_loop.run_app(&mut app)?;
-    // Reading stdin cannot be interrupted, and a normal shutdown would wait for it.
-    runtime.shutdown_background();
+    // Time for agents to end the programs they started. No longer, because reading stdin cannot be interrupted.
+    runtime.shutdown_timeout(std::time::Duration::from_millis(500));
     Ok(())
 }
 

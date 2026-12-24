@@ -22,6 +22,11 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - **Not Chromium:** the owner's decision.
 - **Agent loop:** runs on the user's computer with their own API key, through the official Claude Rust SDK.
 - **CAPTCHA:** the agent stops and the person completes it. 9Agent does not solve or avoid CAPTCHAs.
+- **GPT:** runs through the owner's Codex CLI and ChatGPT sign-in, which 9Agent never reads. Codex gets one tab and
+  nothing else: its commands, files, web search, plugins and own settings are switched off, over a read-only sandbox.
+- **Motion:** Natural or Fast per flow, for the person watching. No randomness, and never chosen by whether a site
+  checks for bots.
+- **Language:** the project is in English. The AI answers in the language the user writes in.
 - **Rules enforced in code, not only in the prompt:** http and https only; no typing into password, card or one-time
   code fields; field contents are never shown to the model; a yes from the person before clicks such as buy, send or
   delete, checked again if the page changes; no local or private addresses except the site the flow starts on; at most
@@ -65,5 +70,10 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   run in the test because its CLI was not signed in there.
 - 2026-12-24: Element numbers are never reused in a tab, and an element whose words changed is refused. The reuse
   was found in Chromium with the same script; the fix was tested in 9Agent itself. Still unseen by agents: iframes and shadow DOM.
-- Next, by the owner's direction: GPT through the Codex CLI inside 9Agent, a step editor for flows, schedules, and a
-  shared library of flows. Everything the user builds, runs or shares is called a Flow. 9Agent must keep working alone.
+- 2026-12-24: GPT inside 9Agent. A page that told the agent to read files and post them was ignored; the test server saw
+  no other request. Quitting midway left no Codex program running after 0.2 s. Stopping one agent uses the same clean-up
+  but was not tested by pressing Stop.
+- 2026-12-24: A CAPTCHA box or badge on a page with real content no longer stops an agent; it did on a bar listing.
+- 2026-12-24: Motion measured in a page: a 650-pixel move took 0.86 s in Natural and 0.19 s in Fast.
+- Next, by the owner's direction: a chat window where the user has an agent demonstrate a flow and corrects it, a step
+  editor, schedules, and a shared library of flows. Everything the user builds, runs or shares is called a Flow. 9Agent must keep working alone.

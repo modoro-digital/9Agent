@@ -9,7 +9,9 @@ use egui::{
 };
 use servo::{LoadStatus, RenderingContext};
 
+use crate::agent::Provider;
 use crate::flow::Flow;
+use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::tab::{State, Tab};
 
 // Violet to blue, on a near-black navy.
@@ -36,6 +38,7 @@ pub enum Cmd {
     Select(u64),
     Close(u64),
     Run(Flow),
+    SaveMotion(PathBuf, Motion),
     Answer(u64, bool),
     Stop(u64),
     OpenReport(PathBuf),
@@ -50,6 +53,9 @@ pub struct Shell {
     pub active: u64,
     pub key: String,
     pub model: String,
+    pub provider: Provider,
+    /// Empty means the one Codex picks.
+    pub gpt_model: String,
     pub flows: Vec<(PathBuf, Result<Flow, String>)>,
     pub notice: Option<String>,
     pub cmds: Vec<Cmd>,
@@ -187,6 +193,31 @@ fn toolbar(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     });
 }
 
+/// Returns whether the person settled on a new value.
+fn motion(ui: &mut Ui, path: &std::path::Path, motion: &mut Motion) -> bool {
+    ui.push_id(path, |ui| {
+        ui.collapsing("Motion", |ui| {
+            let mut set = false;
+            ui.horizontal(|ui| {
+                for (style, name, about) in [
+                    (Style::Natural, "Natural", "Smooth, with pauses, easy to follow"),
+                    (Style::Fast, "Fast", "Straight and quick"),
+                ] {
+                    set |= ui.selectable_value(&mut motion.style, style, name).on_hover_text(about).changed();
+                }
+            });
+            let slider =
+                egui::Slider::new(&mut motion.speed, SPEED_MIN..=SPEED_MAX).step_by(0.1).fixed_decimals(1).suffix("x");
+            let slider = ui.add(slider.text("speed"));
+            // Not at every point of a drag: each save writes the file.
+            set | slider.drag_stopped() | (slider.changed() && !slider.dragged())
+        })
+        .body_returned
+        .unwrap_or(false)
+    })
+    .inner
+}
+
 fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.label(RichText::new("9Agent").size(20.).strong().color(VIOLET));
@@ -195,7 +226,7 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
         }
         ui.add_space(4.);
         ui.label(RichText::new("Flows").strong());
-        for (path, flow) in &shell.flows {
+        for (path, flow) in &mut shell.flows {
             match flow {
                 Ok(flow) => {
                     ui.horizontal(|ui| {
@@ -205,17 +236,33 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                         let n = flow.agents.len();
                         ui.label(format!("{} ({n} agent{})", flow.name, if n == 1 { "" } else { "s" }));
                     });
+                    if motion(ui, path, &mut flow.motion) {
+                        shell.cmds.push(Cmd::SaveMotion(path.clone(), flow.motion));
+                    }
                 }
                 Err(e) => {
                     ui.colored_label(BAD, format!("{}: {e}", path.display()));
                 }
             }
         }
-        ui.collapsing("Model", |ui| {
-            ui.label("Claude API key, kept until you quit");
-            ui.add(TextEdit::singleline(&mut shell.key).password(true).desired_width(f32::INFINITY));
-            ui.label("Model");
-            ui.add(TextEdit::singleline(&mut shell.model).desired_width(f32::INFINITY));
+        ui.horizontal(|ui| {
+            ui.label("Run on");
+            ui.selectable_value(&mut shell.provider, Provider::Codex, "GPT");
+            ui.selectable_value(&mut shell.provider, Provider::Claude, "Claude");
+        });
+        ui.collapsing("Model", |ui| match shell.provider {
+            Provider::Codex => {
+                ui.label("Uses your ChatGPT plan through the Codex CLI. No API key needed.");
+                ui.label("Model");
+                let hint = "Codex's own choice";
+                ui.add(TextEdit::singleline(&mut shell.gpt_model).hint_text(hint).desired_width(f32::INFINITY));
+            }
+            Provider::Claude => {
+                ui.label("Claude API key, kept until you quit");
+                ui.add(TextEdit::singleline(&mut shell.key).password(true).desired_width(f32::INFINITY));
+                ui.label("Model");
+                ui.add(TextEdit::singleline(&mut shell.model).desired_width(f32::INFINITY));
+            }
         });
         ui.separator();
         ui.label(RichText::new("Agents").strong());

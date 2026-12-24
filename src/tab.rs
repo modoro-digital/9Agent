@@ -18,11 +18,9 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::Action;
+use crate::motion::Motion;
 
 const PAGE_JS: &str = include_str!("page.js");
-const GLIDE: Duration = Duration::from_millis(550);
-const PRESS: Duration = Duration::from_millis(140);
-const KEY_GAP: Duration = Duration::from_millis(35);
 /// Pages often start loading a moment after a click, so "loaded" is not trusted before this.
 const SETTLE_MIN: Duration = Duration::from_millis(900);
 const SETTLE_MAX: Duration = Duration::from_secs(20);
@@ -74,17 +72,19 @@ pub enum State {
     Stopped,
 }
 
-impl std::fmt::Display for State {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl State {
+    /// For an agent outside 9Agent. Websites and models can shape the details, so those stay in the window.
+    pub fn summary(&self) -> String {
         match self {
-            Self::Working => write!(f, "working"),
-            Self::NeedsPerson(what) | Self::Approval(what) => write!(f, "waiting for the person: {what}"),
+            Self::Working => "working".into(),
+            Self::NeedsPerson(_) => "waiting for the person to do something in its tab".into(),
+            Self::Approval(_) => "waiting for the person to allow a step".into(),
             Self::Done(path) => {
                 let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-                write!(f, "done, report at {}", path.display())
+                format!("done, report at {}", path.display())
             }
-            Self::Failed(e) => write!(f, "failed: {e}"),
-            Self::Stopped => write!(f, "stopped by the person"),
+            Self::Failed(_) => "failed; the reason is in the 9Agent window".into(),
+            Self::Stopped => "stopped by the person".into(),
         }
     }
 }
@@ -104,7 +104,7 @@ enum Phase {
     Select,
     Snapshot,
     RetrySnapshot { at: Instant },
-    Glide { from: DevicePoint, to: DevicePoint, start: Instant },
+    Glide { from: DevicePoint, to: DevicePoint, start: Instant, time: Duration },
     Press { until: Instant },
     Typing { next: usize, at: Instant },
     Settle { since: Instant },
@@ -131,6 +131,7 @@ pub struct Tab {
     pub agent: Option<AgentInfo>,
     pub cursor: DevicePoint,
     pub clicked: Option<Instant>,
+    pub motion: Motion,
     job: Option<Job>,
     script_no: u64,
     /// The next unused element number. Kept here because a page forgets it when the tab moves on.
@@ -140,7 +141,8 @@ pub struct Tab {
 impl Tab {
     pub fn new(id: u64, webview: WebView, ctx: Rc<OffscreenRenderingContext>) -> Self {
         let cursor = DevicePoint::new(80., 80.);
-        Self { id, webview, ctx, agent: None, cursor, clicked: None, job: None, script_no: 0, next_ref: 1 }
+        let motion = Motion::default();
+        Self { id, webview, ctx, agent: None, cursor, clicked: None, motion, job: None, script_no: 0, next_ref: 1 }
     }
 
     pub fn title(&self) -> String {
@@ -276,10 +278,10 @@ impl Tab {
                     self.ask_page("snapshot", proxy);
                 }
             }
-            Phase::Glide { from, to, start } => {
-                let t = ((now - *start).as_secs_f32() / GLIDE.as_secs_f32()).min(1.);
-                let ease = t * t * (3. - 2. * t);
-                self.cursor = *from + (*to - *from) * ease;
+            Phase::Glide { from, to, start, time } => {
+                // Zero until `start`, which lies ahead while the cursor pauses.
+                let t = ((now - *start).as_secs_f32() / time.as_secs_f32()).min(1.);
+                self.cursor = self.motion.at(*from, *to, t);
                 let point = self.cursor.into();
                 if t >= 1. {
                     job.phase = Phase::Locate;
@@ -307,7 +309,8 @@ impl Tab {
                     return;
                 }
                 let Action::Type { text, submit, .. } = &job.action else { return };
-                let key = match text.chars().nth(*next) {
+                let typed = text.chars().nth(*next);
+                let key = match typed {
                     Some(c) => Key::Character(c.to_string()),
                     None if *submit && *next == text.chars().count() => Key::Named(NamedKey::Enter),
                     None => {
@@ -316,7 +319,7 @@ impl Tab {
                     }
                 };
                 *next += 1;
-                *at = now + KEY_GAP;
+                *at = now + self.motion.key_gap(typed.unwrap_or(' '));
                 press_key(&self.webview, key, Modifiers::empty());
             }
             Phase::Settle { since } => {
@@ -409,7 +412,7 @@ impl Tab {
             }
             _ => (
                 format!("Click \"{label}\" on {site}?"),
-                page["posts"] == true || is_sensitive(&label, page["link"] == true),
+                page["posts"] == true || page["unnamed"] == true || is_sensitive(&label, page["link"] == true),
             ),
         };
         let sensitive = sensitive && job.allowed.as_ref() != Some(&what);
@@ -420,7 +423,7 @@ impl Tab {
             if (to - *at).length() <= STILL * scale {
                 let now = Instant::now();
                 if let Some(job) = &mut self.job {
-                    job.phase = Phase::Press { until: now + PRESS };
+                    job.phase = Phase::Press { until: now + self.motion.press() };
                 }
                 self.clicked = Some(now);
                 return self.mouse(MouseButtonAction::Down);
@@ -440,6 +443,7 @@ impl Tab {
             self.log(doing);
         }
         let from = self.cursor;
+        let time = self.motion.glide((to - from).length() / scale);
         if sensitive {
             self.cursor = to;
         }
@@ -448,7 +452,9 @@ impl Tab {
                 job.phase = Phase::Hold;
                 job.arrived = None;
             } else {
-                job.phase = Phase::Glide { from, to, start: Instant::now() };
+                // Following an element that moved is the same step, so no second pause.
+                let pause = if job.moves == 0 { self.motion.pause() } else { Duration::ZERO };
+                job.phase = Phase::Glide { from, to, start: Instant::now() + pause, time };
                 job.arrived = Some((to, what.clone()));
                 job.moves += 1;
             }
