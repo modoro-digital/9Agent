@@ -42,6 +42,11 @@ pub fn last_of(steps: &[Step], ix: usize) -> usize {
     steps.len() - 1
 }
 
+/// The number the person sees: only steps that do something count. `steps` begin after the first page.
+pub fn number(steps: &[Step], ix: usize) -> usize {
+    steps[..=ix.min(steps.len() - 1)].iter().filter(|s| !matches!(s.kind, Kind::Path | Kind::End)).count()
+}
+
 /// The paths of the split or parallel part at `ix`, each from its `path` to the place after its last step.
 pub fn paths(steps: &[Step], ix: usize) -> Vec<Range<usize>> {
     let end = last_of(steps, ix);
@@ -65,11 +70,10 @@ pub fn needs_no_model(steps: &[Step], split: usize) -> bool {
     all.iter().rev().skip(1).all(|p| steps[p.start].shows.is_some())
 }
 
-/// Every message names the step by its number in the list of the flow.
 pub fn check(steps: &[Step]) -> Result<(), String> {
     let mut open: Vec<(Kind, usize)> = vec![];
     for (ix, step) in steps.iter().enumerate() {
-        let wrong = |what: &str| Err(format!("step {} \"{}\": {what}", ix + 1, step.name));
+        let wrong = |what: &str| Err(format!("{}: {what}", step.called(ix)));
         if open.last().is_some_and(|(_, at)| *at + 1 == ix) && step.kind != Kind::Path {
             return wrong("the first path must follow at once");
         }
@@ -87,10 +91,10 @@ pub fn check(steps: &[Step]) -> Result<(), String> {
         }
     }
     if let Some((_, at)) = open.last() {
-        return Err(format!("step {} \"{}\" has no end", at + 1, steps[*at].name));
+        return Err(format!("{} has no end", steps[*at].called(*at)));
     }
     for (ix, step) in steps.iter().enumerate().filter(|(_, s)| holds(s.kind)) {
-        let wrong = |what: String| Err(format!("step {} \"{}\" {what}", ix + 1, step.name));
+        let wrong = |what: String| Err(format!("{} {what}", step.called(ix)));
         let all = paths(steps, ix);
         if all.len() < 2 {
             return wrong("needs at least two paths".into());
@@ -98,8 +102,8 @@ pub fn check(steps: &[Step]) -> Result<(), String> {
         if step.kind == Kind::Parallel && all.len() > TOGETHER_MAX {
             return wrong(format!("can have {TOGETHER_MAX} paths at most"));
         }
-        let vague = all.iter().rev().skip(1).map(|p| &steps[p.start]);
-        let vague = vague.filter(|p| p.prompt.trim().is_empty() && p.shows.is_none()).next_back();
+        let mut vague = all.iter().rev().skip(1).map(|p| &steps[p.start]);
+        let vague = vague.rfind(|p| p.shows.as_ref().unwrap_or(&p.prompt).trim().is_empty());
         if let Some(path) = vague.filter(|_| step.kind == Kind::Split) {
             return wrong(format!("does not say when to take the path \"{}\"", path.name));
         }
@@ -143,5 +147,7 @@ pub mod tests {
         assert!(check(&s).unwrap_err().contains("when"), "or the first path would never be taken knowingly");
         s[1].shows = Some("Sold out".into());
         assert!(check(&s).is_ok() && needs_no_model(&s, 0));
+        s[1].shows = Some(" ".into());
+        assert!(check(&s).is_err(), "every page shows nothing");
     }
 }

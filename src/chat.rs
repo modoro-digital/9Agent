@@ -10,6 +10,7 @@ use egui::{
 };
 use servo::RenderingContext;
 
+use crate::editor;
 use crate::flow::{Flow, Kind};
 use crate::tab::{State, Tab};
 use crate::teach::{Line, Status, Taught, Teach};
@@ -341,6 +342,9 @@ fn saved_flows(ui: &mut Ui, flows: &[(PathBuf, Result<Flow, String>)], cmds: &mu
                 if ui.button("Run").clicked() {
                     cmds.push(Cmd::Run(flow.clone()));
                 }
+                if !flow.steps.is_empty() && ui.button("Edit").clicked() {
+                    cmds.push(Cmd::Edit(editor::Cmd::Open(Some(path.clone()))));
+                }
                 ui.label(&flow.name);
             })
         });
@@ -408,6 +412,9 @@ fn suggestions(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
                 "Open the website it should start on, then tell me here what to do, one step after another.",
             );
             chat.focus = true;
+        }
+        if offer("Build it by hand") {
+            cmds.push(Cmd::Edit(editor::Cmd::Open(None)));
         }
     } else {
         if offer("Save as Flow") {

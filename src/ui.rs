@@ -13,6 +13,8 @@ use servo::{LoadStatus, RenderingContext};
 use crate::agent::Provider;
 use crate::approvals::Approvals;
 use crate::chat::{self, Chat};
+use crate::editor::{self, Editor};
+use crate::editor_ui;
 use crate::flow::{self, Flow, Kind};
 use crate::history;
 use crate::limits::{Access, Permissions};
@@ -35,7 +37,7 @@ pub const TEXT: Color32 = Color32::from_rgb(232, 232, 250);
 pub const MUTED: Color32 = Color32::from_rgb(160, 158, 200);
 pub const WARN: Color32 = Color32::from_rgb(255, 196, 92);
 pub const GOOD: Color32 = Color32::from_rgb(92, 224, 170);
-const BAD: Color32 = Color32::from_rgb(255, 122, 140);
+pub const BAD: Color32 = Color32::from_rgb(255, 122, 140);
 /// Told apart by hue, all within violet to cyan.
 const AGENTS: [Color32; 5] =
     [VIOLET, BLUE, Color32::from_rgb(214, 92, 255), Color32::from_rgb(48, 190, 240), Color32::from_rgb(104, 88, 200)];
@@ -61,6 +63,7 @@ pub enum Cmd {
     #[cfg(target_os = "macos")]
     StartAtLogin(bool),
     SaveSettings(PathBuf, flow::Settings),
+    Edit(editor::Cmd),
     Send(send_ui::Cmd),
     Share(share_ui::Cmd),
     /// The person chose an option of a question from an agent outside.
@@ -101,6 +104,9 @@ pub struct Shell {
     pub runs: Vec<history::Run>,
     pub send: send_ui::Form,
     pub desk: share_ui::Desk,
+    pub editor: Option<Editor>,
+    /// Whether the editor stands where the page is otherwise. A draft stays while it does not.
+    pub editing_flow: bool,
     pub questions: Vec<Question>,
     pub teach: Teach,
     pub chat: Chat,
@@ -143,6 +149,10 @@ pub fn style(ctx: &egui::Context) {
 pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
     let bar = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 7));
     Panel::top("tabs").frame(bar).show_inside(ui, |ui| tab_strip(ui, shell, tabs));
+    if shell.editing_flow {
+        editor_ui::draw(ui, shell, tabs);
+        return None;
+    }
     Panel::top("toolbar").frame(bar).show_inside(ui, |ui| toolbar(ui, shell, tabs));
     Panel::right("agents").exact_size(300.).frame(bar).show_inside(ui, |ui| agent_panel(ui, shell, tabs));
 
@@ -184,7 +194,7 @@ fn tab_strip(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     ScrollArea::horizontal().show(ui, |ui| {
         ui.horizontal(|ui| {
             for (ix, tab) in tabs.iter().enumerate() {
-                let on = tab.id == shell.active && !shell.grid;
+                let on = tab.id == shell.active && !shell.grid && !shell.editing_flow;
                 let dot = if tab.agent.is_some() { "● " } else { "" };
                 let title =
                     RichText::new(format!("{dot}{}", short(&tab.title(), 22))).color(if on { TEXT } else { MUTED });
@@ -201,8 +211,9 @@ fn tab_strip(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             if ui.button("+").on_hover_text("New tab").clicked() {
                 shell.cmds.push(Cmd::NewTab);
             }
-            if ui.selectable_label(shell.grid, "All tabs").clicked() {
-                shell.grid = !shell.grid;
+            if ui.selectable_label(shell.grid && !shell.editing_flow, "All tabs").clicked() {
+                shell.grid = !shell.grid || shell.editing_flow;
+                shell.editing_flow = false;
             }
         });
     });
@@ -301,7 +312,7 @@ fn asking(ui: &mut Ui, permissions: &mut Permissions, approvals: &mut Approvals)
 }
 
 /// Returns whether it changed.
-fn plain_report(ui: &mut Ui, flow: &mut Flow) -> bool {
+pub fn plain_report(ui: &mut Ui, flow: &mut Flow) -> bool {
     let reads = flow.steps.iter().any(|s| s.kind == Kind::Read);
     let about = "Puts the values it read into a table, with their sources, and uses no tokens for it. The AI still writes \
                  the report when a step read whole texts.";
@@ -349,7 +360,7 @@ impl Draft {
 }
 
 /// Returns whether the setting kept in the flow file changed.
-fn schedule(
+pub fn schedule(
     ui: &mut Ui,
     path: &std::path::Path,
     flow: &mut Flow,
@@ -495,7 +506,14 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                             shell.cmds.push(Cmd::Run(flow.clone()));
                         }
                         let n = flow.agents.len();
-                        ui.label(format!("{} ({n} agent{})", flow.name, if n == 1 { "" } else { "s" }));
+                        if flow.steps.is_empty() {
+                            ui.label(format!("{} ({n} agent{})", flow.name, if n == 1 { "" } else { "s" }));
+                        } else {
+                            if ui.button("Edit").clicked() {
+                                shell.cmds.push(Cmd::Edit(editor::Cmd::Open(Some(path.clone()))));
+                            }
+                            ui.label(&flow.name);
+                        }
                     });
                     let file = std::path::absolute(&path).unwrap_or(path.clone());
                     let runs: Vec<_> = shell.runs.iter().filter(|r| r.flow == file).collect();
@@ -535,6 +553,9 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     ui.colored_label(BAD, format!("{}: {e}", path.display()));
                 }
             }
+        }
+        if ui.button("New flow").clicked() {
+            shell.cmds.push(Cmd::Edit(editor::Cmd::Open(None)));
         }
         let mut shares = vec![];
         share_ui::take(ui, &mut shell.desk, &mut shares);

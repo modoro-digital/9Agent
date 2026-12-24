@@ -34,6 +34,7 @@ use crate::approvals;
 use crate::background::Background;
 use crate::branch;
 use crate::composio;
+use crate::editor::{self, Editor};
 use crate::flow::{self, Flow};
 use crate::guard;
 use crate::history;
@@ -307,8 +308,8 @@ impl ApplicationHandler<AppEvent> for App {
                         let file = tab.agent.as_ref().and_then(|a| a.flow_file.clone());
                         let saved = file.ok_or("this flow is not saved".to_owned());
                         tab.log(match saved.and_then(|f| flow::save_learned(&f, at, &step)) {
-                            Ok(()) => format!("Remembered step {at} for next time"),
-                            Err(e) => format!("Step {at} was not remembered: {e}"),
+                            Ok(()) => format!("Remembered \"{}\" for next time", step.name),
+                            Err(e) => format!("\"{}\" was not remembered: {e}", step.name),
                         });
                         b.reload();
                     }
@@ -517,6 +518,8 @@ impl Browser {
             notice: (!problems.is_empty()).then(|| problems.join(" ")),
             send: Default::default(),
             desk: Default::default(),
+            editor: None,
+            editing_flow: false,
             questions: vec![],
             teach: Default::default(),
             chat: Default::default(),
@@ -601,6 +604,44 @@ impl Browser {
         id
     }
 
+    fn edit(&mut self, cmd: editor::Cmd, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        let shell = &mut self.shell;
+        match cmd {
+            editor::Cmd::Open(file) => {
+                let draft = shell.editor.as_ref().filter(|e| e.changed());
+                if draft.is_some_and(|e| e.file != file) {
+                    // One draft at a time, and never thrown away without a word.
+                    shell.notice = Some("Save or discard the flow in the editor first.".into());
+                } else if draft.is_none() {
+                    match Editor::open(file.as_deref()) {
+                        Ok(editor) => shell.editor = Some(editor),
+                        Err(e) => {
+                            shell.notice = Some(e);
+                            return;
+                        }
+                    }
+                }
+                shell.editing_flow = true;
+                self.page_focused = false;
+            }
+            editor::Cmd::Save { run } => {
+                let Some(editor) = &mut shell.editor else { return };
+                let saved = editor.save(Path::new("flows"));
+                editor.note = Some(saved.clone().map(|_| "Saved".into()));
+                self.reload();
+                if let (true, Ok(path)) = (run, saved) {
+                    match flow::load(&path) {
+                        Ok(flow) => {
+                            self.shell.editing_flow = false;
+                            self.run_flow_from_window(flow, runtime, proxy);
+                        }
+                        Err(e) => self.shell.notice = Some(e),
+                    }
+                }
+            }
+        }
+    }
+
     fn select(&mut self, id: u64) {
         self.shell.active = id;
         self.shell.grid = false;
@@ -682,6 +723,7 @@ impl Browser {
         let agent = self.tab(whole).and_then(|t| t.agent.as_ref()).ok_or("the flow has ended")?;
         let mut info = AgentInfo::new(name, 0, agent.limits.clone());
         (info.flow_file, info.flow_name) = (agent.flow_file.clone(), agent.flow_name.clone());
+        info.unsure = agent.unsure.clone();
         (info.by, info.task, info.lane_of) = (agent.by.clone(), agent.task.clone(), Some(whole));
         let motion = self.tab(whole).map(|t| t.motion).unwrap_or_default();
         let (front, grid) = (self.shell.active, self.shell.grid);
@@ -862,6 +904,9 @@ impl Browser {
     /// Reads the files again after something was written.
     fn reload(&mut self) {
         self.shell.flows = flow::load_dir(Path::new("flows"));
+        if let Some(editor) = &mut self.shell.editor {
+            editor.refresh();
+        }
         // A new flow drops the schedule of an old one at its place.
         if let (true, Ok(all)) = (self.profile.is_some(), schedule::load(Path::new(""))) {
             self.shell.schedules = all;
@@ -1090,7 +1135,18 @@ impl Browser {
             let (kit, parts) = (Kit::Flow, Default::default());
             let (flow_name, attended) = (flow.name.clone(), by == YOU);
             let checked = by != SCHEDULE;
-            let job = Job { tab: id, run, flow: flow_name, name: spec.name, kit, attended, checked, first: 0, parts };
+            let job = Job {
+                tab: id,
+                run,
+                flow: flow_name,
+                name: spec.name,
+                kit,
+                attended,
+                checked,
+                first: 0,
+                parts,
+                halted: Default::default(),
+            };
             let task = match brain {
                 Some(brain) => runtime.spawn(agent::run(job, brain, proxy.clone())),
                 None => runtime.spawn(agent::run_steps(job, plan.clone(), model.clone(), proxy.clone())),
@@ -1180,6 +1236,7 @@ impl Browser {
             kit: Kit::Teach,
             first: 0,
             parts: Default::default(),
+            halted: Default::default(),
         };
         let task = runtime.spawn(agent::run(job, brain, proxy.clone())).abort_handle();
         let limits = Arc::new(Limits { local: vec![page], ..Default::default() });
@@ -1244,6 +1301,7 @@ impl Browser {
 
     fn command(&mut self, cmd: Cmd, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
         match cmd {
+            Cmd::Edit(cmd) => self.edit(cmd, runtime, proxy),
             Cmd::Go(text) => {
                 let url = address(&text);
                 self.inbox.opened.add(&url);
@@ -1256,11 +1314,15 @@ impl Browser {
             Cmd::Forward => drop(self.active().map(|t| t.webview.go_forward(1))),
             Cmd::Reload => drop(self.active().map(|t| t.webview.reload())),
             Cmd::NewTab => {
+                self.shell.editing_flow = false;
                 self.open_tab(Url::parse(HOME).expect("HOME is a valid address"));
                 self.shell.focus_location = true;
                 self.page_focused = false;
             }
-            Cmd::Select(id) => self.select(id),
+            Cmd::Select(id) => {
+                self.shell.editing_flow = false;
+                self.select(id);
+            }
             Cmd::Close(id) => self.close(id),
             #[cfg(target_os = "macos")]
             Cmd::SaveKey => {

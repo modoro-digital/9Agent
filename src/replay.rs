@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeDelta};
@@ -191,6 +192,7 @@ impl<'a> Run<'a> {
             let mut ix = range.start;
             while ix < range.end {
                 let step = &self.steps[ix];
+                self.job.halted.store(false, Ordering::Relaxed);
                 let failed = match self.next(ix, range.end).await {
                     Ok(next) => {
                         ix = next;
@@ -198,11 +200,13 @@ impl<'a> Run<'a> {
                     }
                     Err(failed) => failed,
                 };
-                if !(step.may_fail && failed.passable) {
-                    let why = if failed.named { failed.why } else { format!("Step {}: {}", ix + 1, failed.why) };
-                    return Err(Failed { why, named: true, ..failed });
+                let passable = failed.passable && !self.job.halted.load(Ordering::Relaxed);
+                if !(step.may_fail && passable) {
+                    let why =
+                        if failed.named { failed.why } else { format!("Step {}: {}", self.number(ix), failed.why) };
+                    return Err(Failed { why, passable, named: true });
                 }
-                self.note(format!("Step {} did not work, and the flow goes on: {}", ix + 1, failed.why));
+                self.note(format!("Step {} did not work, and the flow goes on: {}", self.number(ix), failed.why));
                 let text = format!("## {}\n\nThis step did not work: {}\n", step.name, cell(&failed.why));
                 let key = format!("failed {ix}");
                 self.found.push(Found { key, text: found(&text), table: Some(text) });
@@ -226,7 +230,12 @@ impl<'a> Run<'a> {
             Kind::Path | Kind::End => return Ok(ix + 1),
             Kind::Split => {
                 let path = self.choose(ix).await?;
-                self.note(format!("Step {}, {}: goes on with \"{}\"", ix + 1, step.name, self.steps[path.start].name));
+                self.note(format!(
+                    "Step {}, {}: goes on with \"{}\"",
+                    self.number(ix),
+                    step.name,
+                    self.steps[path.start].name
+                ));
                 self.go(path.start + 1..path.end).await?;
                 return Ok(branch::last_of(self.steps, ix) + 1);
             }
@@ -236,7 +245,7 @@ impl<'a> Run<'a> {
             }
             Kind::Wait => {
                 let minutes = step.minutes.unwrap_or_default();
-                self.note(format!("Step {}: waits {minutes} minutes", ix + 1));
+                self.note(format!("Step {}: waits {minutes} minutes", self.number(ix)));
                 // By the clock on the wall, because the other one stands still while the computer sleeps.
                 let until = Local::now() + TimeDelta::minutes(minutes.into());
                 while let Ok(left) = (until - Local::now()).to_std() {
@@ -258,7 +267,7 @@ impl<'a> Run<'a> {
         }
         let mut lost = None;
         if step.repeats() {
-            self.note(format!("Step {}, from memory: {}", ix + 1, step.name));
+            self.note(format!("Step {}, from memory: {}", self.number(ix), step.name));
             match self.repeat(ix, step).await {
                 Ok(()) => {
                     self.has_read |= step.kind == Kind::Read;
@@ -270,7 +279,7 @@ impl<'a> Run<'a> {
                     if let Some(why) = unreachable(&self.page) {
                         return Err(format!("the page did not open. {why}").into());
                     }
-                    self.note(format!("Step {} no longer fits the page ({why}). Asking the AI.", ix + 1));
+                    self.note(format!("Step {} no longer fits the page ({why}). Asking the AI.", self.number(ix)));
                     lost = Some((why, did));
                 }
                 Err(stop) => return Err(stop.into()),
@@ -338,7 +347,7 @@ impl<'a> Run<'a> {
 
     /// Runs the paths of the parallel part at `ix`, each in a tab of its own, and takes over what they found.
     async fn all_at_once(&mut self, ix: usize) -> Result<(), Failed> {
-        self.note(format!("Step {}, several tabs: {}", ix + 1, self.steps[ix].name));
+        self.note(format!("Step {}, several tabs: {}", self.number(ix), self.steps[ix].name));
         let here = self.page.lines().find_map(|l| l.strip_prefix("URL: ")).unwrap_or_default().to_owned();
         let this = &*self;
         let lanes = branch::paths(self.steps, ix).into_iter().map(|path| {
@@ -381,7 +390,14 @@ impl<'a> Run<'a> {
         let sent = self.proxy.send_event(AppEvent::Agent(self.job.tab, self.job.run, msg));
         sent.map_err(|_| "The window closed".to_owned())?;
         let (tab, run) = answer.await.map_err(|_| "The tab closed".to_owned())??;
-        let job = Job { tab, run, name: name.clone(), parts: Default::default(), ..self.job.clone() };
+        let job = Job {
+            tab,
+            run,
+            name: name.clone(),
+            parts: Default::default(),
+            halted: Default::default(),
+            ..self.job.clone()
+        };
         let work = async {
             let mut run = Run::open(&job, self.plan, self.model, self.proxy).await?;
             run.go(path.start + 1..path.end).await?;
@@ -405,6 +421,10 @@ impl<'a> Run<'a> {
         let has = |kind| self.steps.iter().any(|s| s.kind == kind);
         let owes = || self.report.is_none() && has(Kind::Read) && !has(Kind::Report);
         self.steps[last].kind == Kind::Report || after.all(|s| s.kind == Kind::Send) && owes()
+    }
+
+    fn number(&self, ix: usize) -> usize {
+        branch::number(self.steps, ix)
     }
 
     fn note(&self, line: String) {
@@ -470,7 +490,7 @@ impl<'a> Run<'a> {
             if !rows.is_empty() {
                 return Ok(Some(table(&step.name, &url, take, &rows)));
             }
-            self.note(format!("Step {}: the fields are not where they were. Reading the whole page.", ix + 1));
+            self.note(format!("Step {}: the fields are not where they were. Reading the whole page.", self.number(ix)));
         }
         if !self.job.checked {
             return Ok(None);
@@ -486,11 +506,11 @@ impl<'a> Run<'a> {
         }
         let rows = if take.list.is_empty() { vec![] } else { self.rows(&take).await };
         self.note(if rows.is_empty() {
-            format!("Step {} reads whole texts", ix + 1)
+            format!("Step {} reads whole texts", self.number(ix))
         } else {
             format!(
                 "Step {} reads {} from {} rows",
-                ix + 1,
+                self.number(ix),
                 take.fields.keys().cloned().collect::<Vec<_>>().join(", "),
                 rows.len()
             )
@@ -691,7 +711,7 @@ impl<'a> Run<'a> {
             if !job.attended && (step.decide != next.decide || adds(&step.done, &next.done)) {
                 self.note(format!(
                     "Step {} was done in a new way. Run the flow yourself once, so that it is remembered.",
-                    ix + n + 1
+                    self.number(ix + n)
                 ));
             } else if step.decide != next.decide || step.done != next.done {
                 self.learned(ix + n, next);

@@ -253,6 +253,8 @@ pub struct Summary {
     /// Every site in it, by name.
     pub sites: Vec<String>,
     pub any_site: bool,
+    /// What the AI is told before every step.
+    pub rules: String,
     /// It begins on the person's own computer or network, which only flows they start may open.
     pub inside: bool,
     pub steps: Vec<String>,
@@ -279,7 +281,13 @@ pub fn summary(flow: &Flow) -> Summary {
     let whole = |s: &flow::Step| {
         // Everything that runs, because the wording may promise something else.
         let does = s.url.iter().map(|u| format!("open {u}")).chain(s.done.iter().map(flow::ScriptStep::words));
-        format!("{}: {}{}", s.name, s.wording(), does.map(|d| format!("\n   {d}")).collect::<String>())
+        let part = if matches!(s.kind, Kind::Do | Kind::Read) { String::new() } else { format!("[{:?}] ", s.kind) };
+        let mut also = String::new();
+        also.extend(s.shows.iter().map(|w| format!(" When the page shows \"{w}\".")));
+        also.extend(s.minutes.map(|m| format!(" {m} minutes.")));
+        also += if s.ask_first { " Asks you first." } else { "" };
+        also += if s.may_fail { " Goes on if it does not work." } else { "" };
+        format!("{part}{}: {}{also}{}", s.name, s.wording(), does.map(|d| format!("\n   {d}")).collect::<String>())
     };
     let mut steps: Vec<_> = flow.steps.iter().map(whole).collect();
     if steps.is_empty() {
@@ -291,6 +299,7 @@ pub fn summary(flow: &Flow) -> Summary {
     }
     Summary {
         sites: sites.into_iter().collect(),
+        rules: flow.rules.clone(),
         any_site: flow.permissions.sites.is_empty(),
         inside: flow.agents.iter().any(|a| crate::web_url(&a.start).is_ok_and(|u| !Limits::default().may_load(&u))),
         steps,
@@ -371,6 +380,10 @@ prompt = "Send the report"
         assert_eq!((s.types, s.presses), (vec!["Ho Chi Minh City".to_owned()], vec!["Book".to_owned()]));
         assert!(s.sends && s.any_site && !s.inside);
         assert!(s.steps[0].contains("open https://a.com/search") && s.steps[1].contains("click \"Book\""));
+        let mut full = flow::parse(&TEXT.replace("name = \"Bars\"", "name = \"Bars\"\nrules = \"R1\"")).unwrap();
+        (full.steps[1].shows, full.steps[1].may_fail) = (Some("S1".into()), true);
+        let s = summary(&full);
+        assert!(s.rules == "R1" && s.steps[1].contains("S1") && s.steps[1].contains("Goes on"), "{:?}", s.steps);
         let lie = TEXT.replace("\"Book\", once = true", "\"Buy now\"");
         assert_eq!(summary(&flow::parse(&lie).unwrap()).presses, ["Buy now"], "the file cannot play it down");
         let router = flow::parse(&TEXT.replace("https://a.com/", "http://192.168.1.1/")).unwrap();

@@ -112,7 +112,7 @@ pub struct AgentInfo {
     /// How long it took and what it cost, once it is over.
     pub cost: Option<String>,
     /// A step with consequences that was carried out, but whose result the page never showed.
-    unsure: Option<approvals::Step>,
+    pub unsure: Option<approvals::Step>,
 }
 
 impl AgentInfo {

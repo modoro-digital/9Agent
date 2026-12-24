@@ -177,6 +177,11 @@ impl Step {
         }
     }
 
+    /// For messages. By its name, because the file and the editor count differently.
+    pub fn called(&self, ix: usize) -> String {
+        if self.name.is_empty() { format!("step {} of the file", ix + 1) } else { format!("\"{}\"", self.name) }
+    }
+
     /// Whether it can be done from memory, without a model.
     pub fn repeats(&self) -> bool {
         match self.kind {
@@ -338,9 +343,13 @@ pub fn parse(text: &str) -> Result<Flow, String> {
     }
     crate::branch::check(&flow.steps)?;
     for (ix, step) in flow.steps.iter().enumerate() {
-        let wrong = |what: String| Err(format!("step {} \"{}\": {what}", ix + 1, step.name));
+        let wrong = |what: String| Err(format!("{}: {what}", step.called(ix)));
         if let Some(Err(e)) = step.url.as_deref().map(crate::web_url) {
             return wrong(e);
+        }
+        // They would be passed over in silence.
+        if (step.ask_first || step.may_fail) && (ix == 0 || matches!(step.kind, Kind::Path | Kind::End)) {
+            return wrong("ask_first and may_fail belong to the steps after the first page, not to a path".into());
         }
         if step.kind == Kind::Wait && !step.minutes.is_some_and(|m| (1..=WAIT_MAX).contains(&m)) {
             return wrong(format!("say how long, from 1 to {WAIT_MAX} minutes"));

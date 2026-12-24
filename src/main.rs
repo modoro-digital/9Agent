@@ -37,6 +37,8 @@ mod composio;
 mod dialogs;
 #[cfg(unix)]
 mod door;
+mod editor;
+mod editor_ui;
 mod flow;
 mod guard;
 mod history;

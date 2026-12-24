@@ -4,6 +4,7 @@
 //! the agent's cursor and applies the safety rules (see `app.rs`).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anthropic::types::messages::{
@@ -18,6 +19,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::AppEvent;
 use crate::flow::{AgentSpec, Rank, ScriptStep, Step, Take};
 use crate::replay::{Model, Plan};
+use crate::tab;
 use crate::teach::{Change, How};
 
 const REPORT_DIR: &str = "reports";
@@ -166,6 +168,9 @@ pub struct Job {
     /// For a `Part`: the number of its first step, and the steps finished so far.
     pub first: usize,
     pub parts: Arc<Mutex<Vec<Part>>>,
+    /// The person said no to an action, or one with consequences was left open. Kept apart from what the model says
+    /// about it, because it decides whether the flow may go on.
+    pub halted: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug)]
@@ -553,7 +558,11 @@ pub async fn act(job: &Job, action: Action, proxy: &EventLoopProxy<AppEvent>) ->
     let (reply, answer) = oneshot::channel();
     let sent = proxy.send_event(AppEvent::Agent(job.tab, job.run, Msg::Act { action, reply }));
     sent.map_err(|_| "The window closed")?;
-    answer.await.unwrap_or_else(|_| Err("The tab closed".into()))
+    let answer = answer.await.unwrap_or_else(|_| Err("The tab closed".into()));
+    if answer.as_ref().is_err_and(|e| [tab::REFUSED, tab::READ_ONLY, tab::UNSURE].contains(&e.as_str())) {
+        job.halted.store(true, Ordering::Relaxed);
+    }
+    answer
 }
 
 pub async fn recorded(job: &Job, take: bool, proxy: &EventLoopProxy<AppEvent>) -> Result<Vec<ScriptStep>, String> {

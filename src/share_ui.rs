@@ -142,6 +142,9 @@ fn describe(ui: &mut Ui, s: &Summary) {
     if !s.presses.is_empty() {
         ui.colored_label(WARN, format!("Presses: {}", s.presses.join(", ")));
     }
+    if !s.rules.is_empty() {
+        ui.colored_label(WARN, format!("Tells the AI before every step: {}", s.rules));
+    }
     if s.sends {
         ui.label("Sends its report to a place that each person chooses.");
     }
