@@ -54,9 +54,12 @@ impl Motion {
         Err(format!("motion speed must be from {SPEED_MIN} to {SPEED_MAX}"))
     }
 
+    #[allow(clippy::manual_clamp)]
     fn time(self, natural: f32, fast: f32) -> Duration {
         let ms = if self.style == Style::Natural { natural } else { fast };
-        Duration::from_secs_f32(ms / self.speed / 1000.)
+        // A page can influence the distance, so an absurd one must not panic or hold the step for long.
+        // `clamp` would let NaN through.
+        Duration::from_secs_f32((ms / self.speed / 1000.).max(0.).min(5.))
     }
 
     /// Before the cursor sets off, so the person can see where it is.
@@ -118,6 +121,13 @@ mod tests {
         let x: Vec<_> = (0..=10).map(|i| Motion::default().at(from, to, i as f32 / 10.).x).collect();
         assert!(x.is_sorted(), "{x:?}");
         assert!(x[10] - x[9] < (x[4] - x[3]) / 3., "{x:?}");
+    }
+
+    #[test]
+    fn an_absurd_distance_does_not_crash_the_browser() {
+        for distance in [f32::INFINITY, f32::NAN, f32::MAX] {
+            assert!(Motion::default().glide(distance) <= Duration::from_secs(5));
+        }
     }
 
     #[test]

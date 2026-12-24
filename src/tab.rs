@@ -395,6 +395,11 @@ impl Tab {
             page["x"].as_f64().unwrap_or(0.) as f32 * scale,
             page["y"].as_f64().unwrap_or(0.) as f32 * scale,
         );
+        // The page can forge the position. The cursor must stay on the page.
+        let size = self.webview.size();
+        if !(0. ..=size.width).contains(&to.x) || !(0. ..=size.height).contains(&to.y) {
+            return self.finish(Err("That element cannot be reached on the page.".into()));
+        }
         let Some(job) = &self.job else { return };
         // Naming the site tells the person where the click goes, and a page swap changes the question.
         let site = self.webview.url().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();

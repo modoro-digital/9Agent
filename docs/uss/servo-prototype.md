@@ -38,6 +38,7 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - [x] Three agents work at the same time in separate tabs
 - [x] A flow file produces a report file (scripted steps)
 - [x] A CAPTCHA pauses the agent (checked on a stand-in page; continuing after a real Google CAPTCHA is untested)
+- [x] A GPT-driven flow finishes through the Codex CLI
 - [ ] A Claude-driven flow finishes (needs the owner's API key)
 - [x] Unit tests and clippy pass
 
@@ -48,7 +49,7 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 | 2 | DEV | Window, tabs, violet and blue interface | `src/app.rs`, `src/ui.rs` | ☑ |
 | 3 | DEV | Agent loop, cursor, flows, reports | `src/agent.rs`, `src/tab.rs`, `src/flow.rs` | ☑ |
 | 4 | QA | Run `flows/demo.toml` with three agents | `cargo run -- --run flows/demo.toml`: 3 of 3 reports saved | ☑ |
-| 5 | QA | Run a flow with a real model | | ☐ |
+| 5 | QA | Run a flow with a real model | `flows/bars-google.toml` on GPT: 10 bars with sources, 396 s | ☑ |
 
 ## Log
 - 2026-12-24: Servo 0.9.0's official Mac build, headless: Google Search returned a CAPTCHA on the first request.
@@ -78,3 +79,8 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - Next, by the owner's direction: a chat window where the user has an agent demonstrate a flow and corrects it, a step
   editor, schedules, and a shared library of flows. Everything the user builds, runs or shares is called a Flow. 9Agent must keep working alone.
 - 2026-12-24: The Claude API key can be saved in the macOS Keychain. Tested with a throwaway entry, not with a real key.
+- 2026-12-24: The bar flow ran on GPT with real Google results and saved a report of 10 bars. It took 396 s; three times a
+  heavy page did not answer within 20 s and the agent went on by itself. If 9Agent is killed rather than quit, Codex is
+  left to end by itself, with no working tools.
+- 2026-12-24: Third review. A page cannot crash 9Agent with a forged position, and a step Codex withdraws no longer waits
+  for a yes. Both checked in the running browser.

@@ -78,14 +78,20 @@ impl ServerHandler for TabServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if self.steps.fetch_add(1, Ordering::Relaxed) >= MAX_STEPS {
             let _ = self.saved.send(Err(agent::out_of_steps()));
         }
         let input = request.arguments.unwrap_or_default().into();
         let call = ToolCall { id: String::new(), name: request.name.into_owned(), input };
-        let result = match agent::carry_out(self.tab, &self.flow, &self.name, &call, &self.proxy).await {
+        let _wake = crate::mcp::WakeOnDrop(self.proxy.clone());
+        // Without this, a step Codex withdrew would still wait for a yes, and run on it.
+        let outcome = tokio::select! {
+            outcome = agent::carry_out(self.tab, &self.flow, &self.name, &call, &self.proxy) => outcome,
+            () = context.ct.cancelled() => Outcome::Answer(Err("Cancelled".into())),
+        };
+        let result = match outcome {
             Outcome::Answer(result) => result,
             Outcome::Saved(path) => {
                 let _ = self.saved.send(Ok(path));

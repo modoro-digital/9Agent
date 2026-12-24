@@ -163,7 +163,7 @@ fn send(proxy: &Proxy, event: AppEvent) -> Result<(), String> {
 }
 
 /// Wakes the window when a request ends early, so it drops a step nobody waits for any more.
-struct WakeOnDrop(Proxy);
+pub struct WakeOnDrop(pub Proxy);
 
 impl Drop for WakeOnDrop {
     fn drop(&mut self) {
