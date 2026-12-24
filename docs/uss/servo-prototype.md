@@ -242,3 +242,5 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   it; tested up to the question. The log, the problem and the request of a run reach agents marked as text from a website. An
   input cannot hide behind a tab or line break in an address.
   - Not tested: the refusal after such a change, which needs an answer to the question at the right moment.
+- 2026-12-25: Sixteenth review. The scheduler and outside agents share one lock, and a schedule is read again from its file
+  just before its flow starts. Tested: a due flow ran once; one taken off while 9Flow was open did not start or come back.

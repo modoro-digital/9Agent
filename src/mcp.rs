@@ -47,8 +47,6 @@ const CLOSED: &str = "9Flow was closed";
 /// Clients give up on a call after a minute, so the answer comes before that and says how to go on.
 const WAIT: u64 = 45;
 /// A report longer than this is better read from its file.
-/// Held while a flow is saved and its schedule taken off, or checked and scheduled, so that neither happens in between.
-static WRITES: Mutex<()> = Mutex::new(());
 const REPORT_MAX: usize = 20_000;
 
 type Proxy = EventLoopProxy<AppEvent>;
@@ -218,16 +216,17 @@ impl Server {
         }
         let home = Path::new("");
         let mut said = format!("Saved \"{}\".", flow.name);
-        let _still = WRITES.lock().expect("never held across a panic");
-        let path = flow::save(&flow, Path::new("flows"), old_path.as_deref())?;
-        if old.is_some() {
-            approvals::forget(home, &path)?;
-            let key = std::path::absolute(&path).map_err(|e| e.to_string())?;
+        let _still = schedule::hold();
+        // First, so that a problem on the way leaves a flow that does not start by itself.
+        if let Some(path) = &old_path {
+            approvals::forget(home, path)?;
+            let key = std::path::absolute(path).map_err(|e| e.to_string())?;
             if schedule::load(home)?.contains_key(&key) {
-                schedule::forget(home, &path)?;
+                schedule::forget(home, path)?;
                 said += " It was scheduled, and is not any more: test it, then schedule it again.";
             }
         }
+        let path = flow::save(&flow, Path::new("flows"), old_path.as_deref())?;
         flow::set_maker(home, &path, &self.who())?;
         send(&self.proxy, AppEvent::FlowsChanged)?;
         said += " Test it with run_flow.";
@@ -340,7 +339,9 @@ impl Server {
             {
                 return Err("The person did not allow this.".into());
             }
+            let still = schedule::hold();
             schedule::save(home, &path, None)?;
+            drop(still);
             send(&self.proxy, AppEvent::FlowsChanged)?;
             return Ok(format!("\"{name}\" is not scheduled any more."));
         }
@@ -370,7 +371,7 @@ impl Server {
             }
         }
         let words = next.words();
-        let _still = WRITES.lock().expect("never held across a panic");
+        let _still = schedule::hold();
         // It could have changed while the question was open.
         let now = find(name)?;
         let same = |f: &Flow| (f.path.clone(), f.version(), f.permissions.clone(), f.approvals.clone(), f.changed);

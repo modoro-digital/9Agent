@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeDelta, Weekday};
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,14 @@ pub fn load(home: &Path) -> Result<All, String> {
         s.check().map_err(|e| format!("{FILE}: {}: {e}", path.display()))?;
     }
     Ok(all)
+}
+
+/// Held while a flow and its schedule are looked at or changed together: agents outside do that on other threads than the
+/// window, and a flow that was changed must not start by itself before its next test.
+static WRITES: Mutex<()> = Mutex::new(());
+
+pub fn hold() -> MutexGuard<'static, ()> {
+    WRITES.lock().expect("never held across a panic")
 }
 
 /// Sets, or with `None` removes, the schedule of one flow.

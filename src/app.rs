@@ -1100,6 +1100,14 @@ impl Browser {
         let now = Local::now();
         let due: Vec<_> = self.shell.schedules.iter().filter(|(_, s)| s.due(now)).map(|(p, _)| p.clone()).collect();
         for path in due {
+            let still = schedule::hold();
+            // An agent may have changed the flow just now, which takes it off.
+            if let Ok(all) = schedule::load(Path::new(""))
+                && !all.get(&path).is_some_and(|s| s.due(now))
+            {
+                self.shell.schedules = all;
+                continue;
+            }
             let of_flow = |t: &Tab| {
                 let file = t.agent.as_ref().and_then(|a| a.flow_file.as_ref());
                 file.is_some_and(|f| std::path::absolute(f).is_ok_and(|f| f == path))
@@ -1118,13 +1126,16 @@ impl Browser {
             let watch = schedule.show;
             let marked = schedule::save(Path::new(""), &path, Some(schedule.clone()));
             self.shell.schedules.insert(path.clone(), schedule);
+            // Read before anyone may change it again, so that what runs is what was scheduled.
+            let flow = flow::load(&path);
+            drop(still);
             let started = marked.and_then(|()| {
                 if busy {
                     return Err("Left out, because the run before had not ended.".into());
                 }
                 // The person goes on with what they had in front.
                 let (active, grid) = (self.shell.active, self.shell.grid);
-                let result = self.run_flow(flow::load(&path)?, SCHEDULE, runtime, proxy);
+                let result = self.run_flow(flow?, SCHEDULE, runtime, proxy);
                 if watch && self.hidden_since.is_some() {
                     self.show(false);
                 } else if self.tabs.iter().any(|t| t.id == active) {
@@ -1475,6 +1486,7 @@ impl Browser {
             }
             Cmd::Schedule(path, schedule) => {
                 let home = Path::new("");
+                let _still = schedule::hold();
                 let saved = schedule::save(home, &path, schedule).and_then(|()| schedule::load(home));
                 self.shell.notice = match saved {
                     Ok(all) => {
