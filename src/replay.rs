@@ -281,7 +281,12 @@ impl Run<'_> {
             }
             // The person's own choice stays.
             let decide = step.decide.or(part.decide);
-            if step.decide != decide || step.done != part.done {
+            if !job.attended && (step.decide != decide || adds(&step.done, &part.done)) {
+                self.note(format!(
+                    "Step {} was done in a new way. Run the flow yourself once, so that it is remembered.",
+                    ix + n + 1
+                ));
+            } else if step.decide != decide || step.done != part.done {
                 let msg =
                     Msg::Learned { step: Box::new(Step { decide, done: part.done, ..step.clone() }), at: ix + n + 1 };
                 let _ = self.proxy.send_event(AppEvent::Agent(job.tab, job.run, msg));
@@ -298,6 +303,25 @@ impl Run<'_> {
 /// Whether an action led where it did when it was learned.
 fn fits(want: &ScriptStep, got: &ScriptStep) -> bool {
     (want.lands.is_none() || want.lands == got.lands) && (got.changed || !want.changed)
+}
+
+/// Whether `new` does more than find its way by other buttons: a step with consequences, another site or other words.
+/// A website could have talked the model into it, so without a person it is good for one run and not for every day.
+fn adds(old: &[ScriptStep], new: &[ScriptStep]) -> bool {
+    let site = |s: &ScriptStep| {
+        let url = s.input.get("url").and_then(|u| u.as_str()).and_then(|u| url::Url::parse(u).ok());
+        url.and_then(|u| u.host_str().map(str::to_owned))
+    };
+    let site_after = |s: &ScriptStep| s.lands.as_ref().and_then(|l| l.split('/').next().map(str::to_owned));
+    let known = |s: &ScriptStep| {
+        old.iter().any(|o| {
+            (!s.once || o.once && o.label == s.label)
+                && (site(s).is_none() || site(o) == site(s))
+                && (s.tool != "type_text" || o.input == s.input)
+                && (site_after(s).is_none() || site_after(o) == site_after(s))
+        })
+    };
+    !new.iter().all(known)
 }
 
 fn action(step: &ScriptStep) -> Result<Action, String> {
@@ -372,6 +396,21 @@ mod tests {
         assert!(!fits(&want, &ScriptStep { changed: false, ..want.clone() }), "the click did nothing");
         assert!(!fits(&want, &ScriptStep { lands: Some("shop.com/login".into()), ..want.clone() }));
         assert!(fits(&ScriptStep { lands: None, ..want.clone() }, &want), "learned by an older version");
+    }
+
+    #[test]
+    fn an_unattended_run_does_not_learn_new_consequences() {
+        let old = [click("shop.com/list")];
+        assert!(!adds(&old, &[ScriptStep { label: Some("Price: low to high".into()), ..click("shop.com/list") }]));
+        assert!(adds(&old, &[ScriptStep { once: true, ..click("shop.com/list") }]));
+        assert!(adds(&old, &[click("evil.com/list")]));
+        let mut open = ScriptStep { tool: "navigate".into(), ..Default::default() };
+        open.input.insert("url".into(), "https://evil.com/".into());
+        assert!(adds(&old, &[open]));
+        let mut text = ScriptStep { tool: "type_text".into(), ..click("shop.com/list") };
+        text.input.insert("text".into(), "my address".into());
+        assert!(adds(&old, &[text]));
+        assert!(!adds(&[], &[]));
     }
 
     #[test]

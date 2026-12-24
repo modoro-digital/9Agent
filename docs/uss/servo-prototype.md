@@ -123,3 +123,13 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
     shows the number of calls but not the tokens. Only tested on a test shop, not yet over real days on real sites.
 - 2026-12-24: The owner renamed the product from 9Agent to 9Flow: app, command, MCP server and code. Entries above keep the old
   name. Nothing had to be moved: flows, reports and approvals stay in the same folder, and no key was saved yet.
+- 2026-12-24: Seventh review. A name with both public and private addresses counts as public; a request without a referrer
+  counts as one from the internet; a scheduled run does not remember a repaired step that adds a purchase or the like,
+  another site, or other text. It works for that run, and the person is asked to run the flow once themself.
+- 2026-12-24: Sign-ins, schedules and run history. A session cookie, a lasting cookie and local storage were still there
+  after quitting and starting again. A flow scheduled every 5 minutes ran at 23:05:48 and 23:10:53 by itself, with no AI.
+  Schedule times, days and approval were set with clicks sent through the window's own input code. A second window on the
+  same folder says that it has no sign-ins or schedules.
+  - Not tested: a computer that really slept (only the clock logic, in unit tests), a schedule over several days, the
+    macOS notification, and closing the window while something is scheduled.
+  - The second run took 13 s instead of 4 while the window was covered, because macOS slows hidden windows down.

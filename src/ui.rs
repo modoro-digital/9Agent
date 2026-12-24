@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use chrono::{Local, Weekday};
 use egui::{
     Color32, CornerRadius, Frame, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
     Vec2,
@@ -13,8 +14,11 @@ use crate::agent::Provider;
 use crate::approvals::Approvals;
 use crate::chat::{self, Chat};
 use crate::flow::Flow;
+use crate::history;
 use crate::limits::{Access, Permissions};
 use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
+use crate::schedule::{self, Schedule};
+use crate::settings::Settings;
 use crate::tab::{State, Tab};
 use crate::teach::Teach;
 
@@ -47,6 +51,10 @@ pub enum Cmd {
     RepeatLesson,
     SaveLesson,
     SaveApprovals(PathBuf, Approvals),
+    /// `None` takes the flow off its schedule.
+    Schedule(PathBuf, Option<Schedule>),
+    /// The choice of model, for the next start.
+    SaveModel,
     SaveSettings(PathBuf, Motion, Permissions),
     #[cfg(target_os = "macos")]
     SaveKey,
@@ -75,6 +83,11 @@ pub struct Shell {
     pub gpt_model: String,
     pub flows: Vec<(PathBuf, Result<Flow, String>)>,
     pub notice: Option<String>,
+    /// As last saved, or as it was at the start.
+    pub settings: Settings,
+    pub schedules: schedule::All,
+    /// Earlier runs, oldest first.
+    pub runs: Vec<history::Run>,
     pub teach: Teach,
     pub chat: Chat,
     pub cmds: Vec<Cmd>,
@@ -257,27 +270,129 @@ fn motion(ui: &mut Ui, path: &std::path::Path, motion: &mut Motion) -> bool {
     .inner
 }
 
+/// Two settings, one question for the person: what happens before a step such as buy or send.
+/// Returns whether the one kept in the flow file changed.
+fn asking(ui: &mut Ui, permissions: &mut Permissions, approvals: &mut Approvals) -> bool {
+    let before = permissions.access;
+    let mut choice = (before, approvals.never_ask && before != Access::Read);
+    for (value, name, about) in [
+        ((Access::Ask, false), "Ask me first", "Asks before steps such as buy, send or delete, and waits for you"),
+        ((Access::Ask, true), "Never ask", "Does every step of this flow by itself, buying and sending included"),
+        ((Access::Read, false), "Read only", "Refuses those steps, and typing outside search boxes"),
+    ] {
+        ui.radio_value(&mut choice, value, name).on_hover_text(about);
+    }
+    (permissions.access, approvals.never_ask) = choice;
+    before != permissions.access
+}
+
+/// A schedule being filled in.
+#[derive(Clone)]
+struct Draft {
+    by_time: bool,
+    at: String,
+    every: u32,
+    days: [bool; 7],
+}
+
+const WEEK: [Weekday; 7] =
+    [Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri, Weekday::Sat, Weekday::Sun];
+
+impl Draft {
+    fn of(schedule: Option<&Schedule>) -> Self {
+        let days = schedule.map(|s| s.days.clone()).unwrap_or_default();
+        Self {
+            by_time: schedule.is_none_or(|s| s.every.is_none()),
+            at: schedule.filter(|s| s.every.is_none()).map_or("09:00".into(), |s| s.at.join(", ")),
+            every: schedule.and_then(|s| s.every).unwrap_or(60),
+            days: WEEK.map(|d| days.is_empty() || days.contains(&d)),
+        }
+    }
+
+    fn done(&self) -> Schedule {
+        let times = self.at.split([',', ' ']).filter(|t| !t.is_empty()).map(str::to_owned);
+        let every_day = self.days == [true; 7];
+        Schedule {
+            at: if self.by_time { times.collect() } else { vec![] },
+            every: (!self.by_time).then_some(self.every),
+            days: WEEK.into_iter().zip(self.days).filter(|(_, on)| *on && !every_day).map(|(d, _)| d).collect(),
+            paused: false,
+            by: "you".into(),
+            last: Local::now(),
+        }
+    }
+}
+
+/// Returns whether the setting kept in the flow file changed.
+fn schedule(ui: &mut Ui, path: &std::path::Path, flow: &mut Flow, now: Option<&Schedule>, cmds: &mut Vec<Cmd>) -> bool {
+    let title = match now {
+        Some(s) if s.paused => "Schedule: paused".to_owned(),
+        Some(s) => format!("Schedule: {}", s.words()),
+        None => "Schedule".to_owned(),
+    };
+    let set = egui::CollapsingHeader::new(title).id_salt((path, "schedule")).show(ui, |ui| {
+        if let Some(s) = now {
+            let next = s.next(s.last).filter(|_| !s.paused).map(|t| t.format("Next: %a %d %b, %H:%M").to_string());
+            ui.label(next.unwrap_or("It does not run while paused.".into()));
+            if s.by != "you" {
+                ui.colored_label(WARN, format!("Set by {}", short(&s.by, 40)));
+            }
+            ui.horizontal(|ui| {
+                if ui.button(if s.paused { "Go on" } else { "Pause" }).clicked() {
+                    // From now, so that what was missed meanwhile does not start at once.
+                    let next = Schedule { paused: !s.paused, last: Local::now(), ..s.clone() };
+                    cmds.push(Cmd::Schedule(path.to_owned(), Some(next)));
+                }
+                if ui.button("Remove").clicked() {
+                    cmds.push(Cmd::Schedule(path.to_owned(), None));
+                }
+            });
+        }
+        let id = ui.id().with("draft");
+        let mut draft: Draft = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| Draft::of(now));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut draft.by_time, true, "At");
+            ui.selectable_value(&mut draft.by_time, false, "Every");
+            if draft.by_time {
+                ui.add(TextEdit::singleline(&mut draft.at).hint_text("09:00, 17:30").desired_width(120.));
+            } else {
+                ui.add(egui::DragValue::new(&mut draft.every).range(5..=24 * 60).suffix(" min"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (day, on) in WEEK.iter().zip(&mut draft.days) {
+                ui.toggle_value(on, day.to_string());
+            }
+        });
+        ui.label("Before steps such as buy or send");
+        let set = asking(ui, &mut flow.permissions, &mut flow.approvals);
+        let schedule = draft.done();
+        let problem = match draft.days {
+            [false, false, false, false, false, false, false] => Err("Choose at least one day.".to_owned()),
+            _ => schedule.check(),
+        };
+        if let Err(e) = &problem {
+            ui.colored_label(WARN, e);
+        }
+        let name = if now.is_some() { "Change schedule" } else { "Schedule it" };
+        if ui.add_enabled(problem.is_ok(), egui::Button::new(name)).clicked() {
+            cmds.push(Cmd::Schedule(path.to_owned(), Some(schedule)));
+            ui.data_mut(|d| d.remove::<Draft>(id));
+        } else {
+            ui.data_mut(|d| d.insert_temp(id, draft));
+        }
+        ui.label(RichText::new("Runs while 9Flow is open and the computer is awake.").size(12.).color(MUTED));
+        set
+    });
+    set.body_returned.unwrap_or(false)
+}
+
 /// Returns whether the person settled on a new value.
 fn permissions(ui: &mut Ui, path: &std::path::Path, permissions: &mut Permissions, approvals: &mut Approvals) -> bool {
     ui.push_id((path, "permissions"), |ui| {
         ui.collapsing("Permissions", |ui| {
             let mut set = false;
-            // Two settings, one question for the person: what happens before a step such as buy or send.
-            let now = (permissions.access, approvals.never_ask);
-            let mut choice = if now.0 == Access::Read { (Access::Read, false) } else { now };
-            for (value, name, about) in [
-                ((Access::Ask, false), "Ask me first", "Asks before steps such as buy, send or delete"),
-                (
-                    (Access::Ask, true),
-                    "Never ask",
-                    "Does every step of this flow by itself, buying and sending included",
-                ),
-                ((Access::Read, false), "Read only", "Refuses those steps, and typing outside search boxes"),
-            ] {
-                ui.radio_value(&mut choice, value, name).on_hover_text(about);
-            }
-            set |= choice.0 != permissions.access;
-            (permissions.access, approvals.never_ask) = choice;
+            set |= asking(ui, permissions, approvals);
             let mut gone = None;
             for (i, step) in approvals.allow.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -331,8 +446,14 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                         let n = flow.agents.len();
                         ui.label(format!("{} ({n} agent{})", flow.name, if n == 1 { "" } else { "s" }));
                     });
+                    let file = std::path::absolute(&path).unwrap_or(path.clone());
+                    let runs: Vec<_> = shell.runs.iter().filter(|r| r.flow == file).collect();
+                    if let Some(line) = history::summary(&runs) {
+                        ui.label(RichText::new(line).size(12.).color(MUTED));
+                    }
                     let approvals = flow.approvals.clone();
-                    if motion(ui, path, &mut flow.motion)
+                    if schedule(ui, path, flow, shell.schedules.get(&file), &mut shell.cmds)
+                        | motion(ui, path, &mut flow.motion)
                         | permissions(ui, path, &mut flow.permissions, &mut flow.approvals)
                     {
                         shell.cmds.push(Cmd::SaveSettings(path.clone(), flow.motion, flow.permissions.clone()));
@@ -383,6 +504,14 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                 ui.add(TextEdit::singleline(&mut shell.model).desired_width(f32::INFINITY));
             }
         });
+        let chosen = Settings {
+            provider: Some(shell.provider),
+            claude_model: shell.model.trim().into(),
+            gpt_model: shell.gpt_model.trim().into(),
+        };
+        if chosen != shell.settings {
+            shell.cmds.push(Cmd::SaveModel);
+        }
         ui.separator();
         ui.label(RichText::new("Agents").strong());
         for (ix, tab) in tabs.iter().enumerate() {

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::Local;
 use egui_glow::EguiGlow;
 use euclid::Scale;
 use servo::{
@@ -29,8 +30,12 @@ use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
 use crate::approvals;
 use crate::flow::{self, Flow};
 use crate::guard;
+use crate::history;
 use crate::limits::{self, Limits};
+use crate::profile::{self, Profile};
 use crate::replay;
+use crate::schedule;
+use crate::settings::{self, Settings};
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
 use crate::{AppEvent, Start, Waker};
@@ -40,6 +45,9 @@ const MODEL: &str = "claude-opus-5-6";
 /// Each tab holds a page and its picture in memory.
 const TABS_MAX: usize = 12;
 const NO_TAB: &str = "You have no tab with that number. It may have been closed.";
+/// The name under which scheduled runs are written down.
+const SCHEDULE: &str = "schedule";
+const DUE_CHECK: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(16);
 
 /// What pages report between frames. Servo calls this on the window's thread.
@@ -79,9 +87,9 @@ impl WebViewDelegate for Inbox {
         let page = load.request().is_for_main_frame;
         // In the person's own tab, a private place may use others. What a page from the internet asks for is not the
         // person's choice; the address bar is, see `Cmd::Go`.
-        // The referrer comes first, because the tab's address is still the old one while a page starts to load.
-        // A page can leave the referrer out, but cannot name another site.
-        let from = load.request().referrer_url.clone().map(|u| u.into_url()).or_else(|| webview.url());
+        // By the referrer, because the tab's address is still the old one while a page starts to load. A page can leave
+        // it out, and is then taken for one from the internet, but cannot name another site.
+        let from = load.request().referrer_url.clone().map(|u| u.into_url());
         let from_private = || from.as_ref().is_some_and(|u| self.opened.is_private_site(u));
         let (refused, may_be_private) = match limits {
             Some(l) if page => (l.may_visit(&url).is_err(), l.may_be_private(&url)),
@@ -126,6 +134,10 @@ struct Browser {
     mouse: DevicePoint,
     modifiers: Modifiers,
     shots: Option<Shots>,
+    /// When to look for scheduled flows again.
+    due_check: Instant,
+    /// Let go only after Servo has written to it.
+    _profile: Option<Profile>,
 }
 
 /// Test aid: writes the window to a folder once a second.
@@ -185,7 +197,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::RunFlow(flow, reply) => {
                 let names: Vec<_> = flow.agents.iter().map(|a| a.name.clone()).collect();
-                let result = b.run_flow(flow, &self.runtime, &self.proxy).map(|()| names.join(", "));
+                let result = b.run_flow(flow, "agent", &self.runtime, &self.proxy).map(|()| names.join(", "));
                 let _ = reply.send(result);
             }
             AppEvent::FlowStatus(reply) => {
@@ -260,27 +272,18 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                     Msg::Note(line) => tab.log(line),
                     Msg::Finished(Ok(End::Reply(text))) => b.end_lesson(Ok(text)),
-                    Msg::Finished(result) => {
-                        if let Some(agent) = &mut tab.agent {
-                            let took = agent.started.elapsed().as_secs();
-                            agent.cost = Some(format!("{took} s, {}", agent.used));
-                        }
-                        let (line, state) = match result {
-                            Ok(End::Report(path)) => (format!("Saved {}", path.display()), State::Done(Some(path))),
-                            Ok(_) => ("Done".into(), State::Done(None)),
-                            Err(e) => (format!("Failed: {e}"), State::Failed(e)),
-                        };
-                        tab.log(line);
-                        let cost = tab.agent.as_ref().and_then(|a| a.cost.clone()).unwrap_or_default();
-                        tab.log(cost);
-                        tab.stop(state);
-                    }
+                    Msg::Finished(Ok(End::Report(path))) => b.end_run(id, State::Done(Some(path))),
+                    Msg::Finished(Ok(End::Nothing)) => b.end_run(id, State::Done(None)),
+                    Msg::Finished(Err(e)) => b.end_run(id, State::Failed(e)),
                 }
             }
         }
         if b.tabs.iter().filter(|t| t.waits_for_person()).count() > waiting {
             // The person is often in another program while agents work.
             b.window.request_user_attention(Some(UserAttentionType::Critical));
+            if !b.window.has_focus() {
+                notify("A flow is waiting for you in 9Flow.");
+            }
         }
         b.window.request_redraw();
     }
@@ -291,6 +294,7 @@ impl ApplicationHandler<AppEvent> for App {
             tab.tick(&self.proxy);
         }
         b.watch_lesson();
+        b.run_due(&self.runtime, &self.proxy);
         let now = Instant::now();
         let busy = b.tabs.iter().any(Tab::animating);
         if busy {
@@ -304,13 +308,26 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 ControlFlow::WaitUntil(shots.next.max(now + FRAME))
             }
+            // Short, because this clock stands still while the computer sleeps.
+            _ if !b.shell.schedules.is_empty() => ControlFlow::WaitUntil(now + DUE_CHECK),
             _ => ControlFlow::Wait,
         });
+    }
+
+    /// Servo writes the sign-ins when it is dropped, and macOS ends the program right after this.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.browser = None;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(b) = &mut self.browser else { return };
         match event {
+            // Schedules only run while 9Flow does. Quit still ends it.
+            #[cfg(target_os = "macos")]
+            WindowEvent::CloseRequested if b.shell.schedules.values().any(|s| !s.paused) => {
+                b.shell.notice = Some("Still open, because flows are scheduled. Choose Quit 9Flow to end it.".into());
+                b.window.set_minimized(true);
+            }
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
                 b.draw();
@@ -365,7 +382,37 @@ impl Browser {
             None
         };
         let waker = Box::new(Waker(proxy.clone()));
-        let servo = ServoBuilder::default().preferences(preferences).event_loop_waker(waker).build();
+        let home = Path::new("");
+        let mut problems: Vec<String> = notice.into_iter().collect();
+        let mut take = |problem: String| problems.push(problem);
+        let profile = profile::open(home).unwrap_or_else(|e| {
+            take(format!("Sign-ins are not kept: {e}"));
+            None
+        });
+        // The other window has both: each schedule must start one run, not two.
+        let schedules = match &profile {
+            Some(_) => schedule::load(home).unwrap_or_else(|e| {
+                take(format!("No flow runs by itself: {e}"));
+                Default::default()
+            }),
+            None => {
+                take("Another 9Flow window is open. Sign-ins and schedules work only there.".into());
+                Default::default()
+            }
+        };
+        let mut settings = settings::load(home).unwrap_or_else(|e| {
+            take(e);
+            Default::default()
+        });
+        // Codex needs no key, so it is the better start for someone who has not set one.
+        let codex = std::env::var_os("ANTHROPIC_API_KEY").is_none() && on_path("codex");
+        let provider = settings.provider.unwrap_or(if codex { Provider::Codex } else { Provider::Claude });
+        settings.provider = Some(provider);
+        if settings.claude_model.is_empty() {
+            settings.claude_model = MODEL.into();
+        }
+        let opts = servo::Opts { config_dir: profile.as_ref().map(|p| p.dir.clone()), ..Default::default() };
+        let servo = ServoBuilder::default().opts(opts).preferences(preferences).event_loop_waker(waker).build();
         let shell = Shell {
             location: String::new(),
             editing: false,
@@ -374,16 +421,15 @@ impl Browser {
             active: 0,
             key: String::new(),
             key_note: String::new(),
-            model: MODEL.into(),
+            model: settings.claude_model.clone(),
             // Codex needs no key, so it is the better start for someone who has not set one.
-            provider: if std::env::var_os("ANTHROPIC_API_KEY").is_none() && on_path("codex") {
-                Provider::Codex
-            } else {
-                Provider::Claude
-            },
-            gpt_model: String::new(),
+            provider,
+            gpt_model: settings.gpt_model.clone(),
+            settings,
+            schedules,
+            runs: history::load(home),
             flows: flow::load_dir(Path::new("flows")),
-            notice,
+            notice: (!problems.is_empty()).then(|| problems.join(" ")),
             teach: Default::default(),
             chat: Default::default(),
             cmds: vec![],
@@ -398,6 +444,7 @@ impl Browser {
             shell,
             next_id: 1,
             runs: 0,
+            due_check: Instant::now(),
             page_size: window.inner_size(),
             window,
             page: None,
@@ -405,6 +452,7 @@ impl Browser {
             mouse: DevicePoint::zero(),
             modifiers: Modifiers::empty(),
             shots,
+            _profile: profile,
         }
     }
 
@@ -431,8 +479,8 @@ impl Browser {
         }
         let crashed = self.inbox.crashed.take();
         for webview in crashed {
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.webview == webview) {
-                tab.stop(State::Failed("The page crashed. Reload it, then run the flow again.".into()));
+            if let Some(id) = self.tabs.iter().find(|t| t.webview == webview).map(|t| t.id) {
+                self.end_run(id, State::Failed("The page crashed. Reload it, then run the flow again.".into()));
             }
         }
         if !self.inbox.repaint.borrow().is_empty() {
@@ -486,6 +534,102 @@ impl Browser {
         Ok(())
     }
 
+    /// Ends a flow's run by itself, not by the person, and writes down how it went.
+    fn end_run(&mut self, id: u64, state: State) {
+        let Some(tab) = self.tab(id) else { return };
+        let Some(agent) = tab.agent.as_mut().filter(|a| !a.state.is_over()) else { return };
+        let took = agent.started.elapsed();
+        let cost = format!("{} s, {}", took.as_secs(), agent.used);
+        agent.cost = Some(cost.clone());
+        let (line, error, report) = match &state {
+            State::Done(Some(path)) => (format!("Saved {}", path.display()), None, Some(path.clone())),
+            State::Failed(e) => (format!("Failed: {e}"), Some(e.clone()), None),
+            _ => ("Done".into(), None, None),
+        };
+        let run = agent.flow_file.clone().map(|flow| history::Run {
+            flow: std::path::absolute(&flow).unwrap_or(flow),
+            agent: agent.name.clone(),
+            by: agent.by.clone(),
+            started: Local::now() - took,
+            seconds: took.as_secs(),
+            error,
+            report,
+            calls: agent.used.calls,
+            tokens_in: agent.used.input,
+            tokens_out: agent.used.output,
+            version: agent.version,
+        });
+        tab.log(line);
+        tab.log(cost);
+        tab.stop(state);
+        if let Some(run) = run {
+            self.write_down(run);
+        }
+    }
+
+    fn write_down(&mut self, run: history::Run) {
+        if run.by == SCHEDULE && run.error.is_some() {
+            notify("A scheduled flow did not work. Open 9Flow to see why.");
+        }
+        if let Err(e) = history::add(Path::new(""), &run) {
+            self.shell.notice = Some(format!("The run was not written down: {e}"));
+        }
+        self.shell.runs.push(run);
+    }
+
+    /// Starts the flows whose time has come.
+    fn run_due(&mut self, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        if Instant::now() < self.due_check {
+            return;
+        }
+        self.due_check = Instant::now() + DUE_CHECK;
+        let now = Local::now();
+        let due: Vec<_> = self.shell.schedules.iter().filter(|(_, s)| s.due(now)).map(|(p, _)| p.clone()).collect();
+        for path in due {
+            let of_flow = |t: &Tab| {
+                let file = t.agent.as_ref().and_then(|a| a.flow_file.as_ref());
+                file.is_some_and(|f| std::path::absolute(f).is_ok_and(|f| f == path))
+            };
+            let over = |t: &Tab| t.agent.as_ref().is_none_or(|a| a.state.is_over());
+            let busy = self.tabs.iter().any(|t| of_flow(t) && !over(t));
+            // Its last run has been seen or written down, and tabs must not pile up over days.
+            let old: Vec<_> = self.tabs.iter().filter(|t| of_flow(t) && over(t)).map(|t| t.id).collect();
+            old.into_iter().for_each(|id| self.close(id));
+
+            // Written before it starts: after a crash midway, a purchase must not start over.
+            let mut schedule = self.shell.schedules[&path].clone();
+            schedule.last = now;
+            let marked = schedule::save(Path::new(""), &path, Some(schedule.clone()));
+            self.shell.schedules.insert(path.clone(), schedule);
+            let started = marked.and_then(|()| {
+                if busy {
+                    return Err("Left out, because the run before had not ended.".into());
+                }
+                // The person goes on with what they had in front.
+                let (active, grid) = (self.shell.active, self.shell.grid);
+                let result = self.run_flow(flow::load(&path)?, SCHEDULE, runtime, proxy);
+                self.select(active);
+                self.shell.grid = grid;
+                result
+            });
+            if let Err(e) = started {
+                self.write_down(history::Run {
+                    flow: path,
+                    agent: String::new(),
+                    by: SCHEDULE.into(),
+                    started: now,
+                    seconds: 0,
+                    error: Some(e),
+                    report: None,
+                    calls: 0,
+                    tokens_in: 0,
+                    tokens_out: 0,
+                    version: 0,
+                });
+            }
+        }
+    }
+
     fn new_run(&mut self) -> u64 {
         self.runs += 1;
         self.runs
@@ -507,10 +651,16 @@ impl Browser {
     }
 
     fn run_flow_from_window(&mut self, flow: Flow, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
-        self.shell.notice = self.run_flow(flow, runtime, proxy).err();
+        self.shell.notice = self.run_flow(flow, "you", runtime, proxy).err();
     }
 
-    fn run_flow(&mut self, flow: Flow, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) -> Result<(), String> {
+    fn run_flow(
+        &mut self,
+        flow: Flow,
+        by: &str,
+        runtime: &Handle,
+        proxy: &EventLoopProxy<AppEvent>,
+    ) -> Result<(), String> {
         if self.tabs.len() + flow.agents.len() > TABS_MAX {
             return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
         }
@@ -534,6 +684,7 @@ impl Browser {
         };
         let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Flow window."))?;
         let many = flow.agents.len() > 1;
+        let version = flow.version();
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
             let url = crate::web_url(&spec.start).expect("checked when the flow was read");
             let limits = Arc::new(Limits {
@@ -544,7 +695,8 @@ impl Browser {
             let id = self.open_agent_tab(spec.name.clone(), url, limits);
             let run = self.new_run();
             let (kit, parts) = (Kit::Flow, Default::default());
-            let job = Job { tab: id, run, flow: flow.name.clone(), name: spec.name, kit, first: 0, parts };
+            let (flow_name, attended) = (flow.name.clone(), by != SCHEDULE);
+            let job = Job { tab: id, run, flow: flow_name, name: spec.name, kit, attended, first: 0, parts };
             let task = match brain {
                 Some(brain) => runtime.spawn(agent::run(job, brain, proxy.clone())),
                 None => runtime.spawn(agent::run_steps(job, steps.clone(), model.clone(), proxy.clone())),
@@ -552,6 +704,8 @@ impl Browser {
             if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
                 agent.run = run;
                 agent.flow_file = flow.path.clone();
+                agent.by = by.to_owned();
+                agent.version = version;
                 agent.task = Some(task.abort_handle());
             }
             if let Some(tab) = self.tab(id) {
@@ -626,6 +780,7 @@ impl Browser {
             run,
             flow: self.shell.teach.name.clone(),
             name: name.clone(),
+            attended: true,
             kit: Kit::Teach,
             first: 0,
             parts: Default::default(),
@@ -745,6 +900,27 @@ impl Browser {
                 if let Some(tab) = self.tab(id) {
                     tab.answer(yes, proxy);
                 }
+            }
+            Cmd::Schedule(path, schedule) => {
+                let home = Path::new("");
+                let saved = schedule::save(home, &path, schedule).and_then(|()| schedule::load(home));
+                self.shell.notice = match saved {
+                    Ok(all) => {
+                        self.shell.schedules = all;
+                        None
+                    }
+                    Err(e) => Some(format!("Not scheduled: {e}")),
+                };
+            }
+            Cmd::SaveModel => {
+                let settings = Settings {
+                    provider: Some(self.shell.provider),
+                    claude_model: self.shell.model.trim().into(),
+                    gpt_model: self.shell.gpt_model.trim().into(),
+                };
+                let saved = settings::save(Path::new(""), &settings);
+                self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
+                self.shell.settings = settings;
             }
             Cmd::SaveApprovals(path, approvals) => {
                 let saved = approvals::save(Path::new(""), &path, &approvals);
@@ -985,6 +1161,15 @@ fn page_key(event: &KeyEvent) -> Option<Key> {
         WinitNamed::PageDown => NamedKey::PageDown,
         _ => return None,
     }))
+}
+
+/// A message from macOS, for when 9Flow is not in front. Only fixed words: a flow's or website's could mislead there.
+fn notify(text: &str) {
+    if cfg!(target_os = "macos") {
+        let script = "on run argv\ndisplay notification (item 1 of argv) with title \"9Flow\"\nend run";
+        // Without it the window still shows the same.
+        let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", script, text]).spawn();
+    }
 }
 
 fn on_path(program: &str) -> bool {

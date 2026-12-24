@@ -38,6 +38,9 @@ toml = "0.9"
 # Changes a setting in a flow file without losing the person's comments and layout.
 toml_edit = "0.25"
 
+# Times of day in the computer's time zone, for schedules. Already part of the build through Servo.
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Saves the API key in the Keychain. Already part of the build through Servo's TLS.
 security-framework = "3.7"

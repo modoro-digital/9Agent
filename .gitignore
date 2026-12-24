@@ -2,3 +2,7 @@
 .DS_Store
 /reports
 /approvals.toml
+/schedules.toml
+/settings.toml
+/runs.jsonl
+/profile

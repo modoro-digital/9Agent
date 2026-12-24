@@ -10,9 +10,11 @@
 //! motion.rs how the cursor moves and types
 //! approvals.rs steps the person allowed ahead
 //! limits.rs what an agent may reach and do   guard.rs checks every connection
+//! schedule.rs when flows run by themselves   history.rs how earlier runs went
+//! profile.rs sign-ins, kept between starts   settings.rs the model to use
 //! mcp.rs    lets agents outside 9Flow work its tabs
 //!
-//! Left out on purpose, for now: schedules, bookmarks, history, downloads, extensions.
+//! Left out on purpose, for now: bookmarks, history, downloads, extensions.
 
 mod agent;
 mod app;
@@ -22,12 +24,16 @@ mod chat;
 mod codex;
 mod flow;
 mod guard;
+mod history;
 #[cfg(target_os = "macos")]
 mod keychain;
 mod limits;
 mod mcp;
 mod motion;
+mod profile;
 mod replay;
+mod schedule;
+mod settings;
 mod tab;
 mod teach;
 mod ui;
@@ -118,10 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match (arg.as_str(), &start) {
             ("--run", Start::Home) => {
                 let path = args.next().ok_or("--run needs a flow file")?;
-                let mut flow = flow::parse(&std::fs::read_to_string(&path)?)?;
-                flow.approvals = approvals::load(std::path::Path::new(""), path.as_ref());
-                flow.path = Some(path.into());
-                start = Start::Flow(flow);
+                start = Start::Flow(flow::load(path.as_ref())?);
             }
             ("mcp", Start::Home) => start = Start::Mcp,
             ("--allow", Start::Mcp) => limits.local.push(web_url(&args.next().ok_or("--allow needs an address")?)?),

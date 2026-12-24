@@ -1,7 +1,9 @@
 //! Flow files: what the person wants done, in their own words. Either a list of `[[step]]`, as saved from a chat,
 //! or one `[[agent]]` per tab.
 //!
-//! Left out on purpose, for now: schedules, and steps that split or run in parallel.
+//! When a flow runs by itself is in `schedule.rs`.
+//!
+//! Left out on purpose, for now: steps that split or run in parallel.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +31,31 @@ pub struct Flow {
     pub path: Option<PathBuf>,
     #[serde(skip)]
     pub approvals: Approvals,
+}
+
+impl Flow {
+    /// Differs once the wording has changed, so a test of the old one no longer counts. What was learned is left out,
+    /// because that changes by itself.
+    pub fn version(&self) -> u64 {
+        // Written out, since Rust's own hash may differ after an update.
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |text: &str| {
+            for b in text.bytes().chain([0]) {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for s in &self.steps {
+            add(&format!("{:?}", s.kind));
+            for text in [&s.prompt, &s.notes, s.url.as_ref().unwrap_or(&s.name)] {
+                add(text);
+            }
+        }
+        for a in self.agents.iter().filter(|_| self.steps.is_empty()) {
+            add(&a.start);
+            a.steps.iter().for_each(|s| add(s));
+        }
+        hash
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -269,6 +296,14 @@ fn with_learned(text: &str, at: usize, step: &Step) -> Result<String, String> {
     Ok(text)
 }
 
+/// One flow, with what the person allows it.
+pub fn load(path: &Path) -> Result<Flow, String> {
+    let mut flow = parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+    flow.approvals = crate::approvals::load(Path::new(""), path);
+    flow.path = Some(path.to_owned());
+    Ok(flow)
+}
+
 /// Every flow in `dir`, with broken files kept as errors so the UI can show them.
 pub fn load_dir(dir: &Path) -> Vec<(PathBuf, Result<Flow, String>)> {
     let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
@@ -278,11 +313,7 @@ pub fn load_dir(dir: &Path) -> Vec<(PathBuf, Result<Flow, String>)> {
     paths
         .into_iter()
         .map(|p| {
-            let mut flow = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| parse(&t));
-            if let Ok(flow) = &mut flow {
-                flow.approvals = crate::approvals::load(Path::new(""), &p);
-                flow.path = Some(p.clone());
-            }
+            let flow = load(&p);
             (p, flow)
         })
         .collect()
@@ -338,6 +369,8 @@ mod tests {
         let flow = parse(&after).unwrap();
         assert_eq!((flow.steps[1].decide, &flow.steps[1].done), (Some(false), &step.done), "{after}");
         assert!(after.starts_with(head) && after.contains("# sort") && flow.steps.len() == 3, "{after}");
+        assert_eq!(flow.version(), parse(&text).unwrap().version(), "learning is not a new version");
+        assert_ne!(flow.version(), parse(&text.replace("Cheapest", "Dearest")).unwrap().version());
         step.prompt = "Dearest first".into();
         assert!(with_learned(&text, 1, &step).is_err(), "the person rewrote it during the run");
     }

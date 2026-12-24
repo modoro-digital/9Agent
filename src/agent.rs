@@ -137,6 +137,8 @@ pub struct Job {
     pub flow: String,
     pub name: String,
     pub kit: Kit,
+    /// Whether somebody started it to see what it does. Nobody checks what a scheduled run learns.
+    pub attended: bool,
     /// For a `Part`: the number of its first step, and the steps finished so far.
     pub first: usize,
     pub parts: Arc<Mutex<Vec<Part>>>,
@@ -192,11 +194,13 @@ pub struct ToolCall {
 
 type ToolResult = (String, Result<String, String>);
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Provider {
     /// Claude, with the person's API key.
     Claude,
     /// GPT, through the Codex CLI and the person's ChatGPT sign-in.
+    #[serde(rename = "gpt")]
     Codex,
 }
 

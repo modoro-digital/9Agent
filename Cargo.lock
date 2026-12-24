@@ -4702,6 +4702,7 @@ name = "nineflow"
 version = "0.1.0"
 dependencies = [
  "anthropic",
+ "chrono",
  "egui",
  "egui-winit",
  "egui_glow",

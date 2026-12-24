@@ -115,6 +115,10 @@ pub struct AgentInfo {
     pub log: Vec<String>,
     pub state: State,
     pub started: Instant,
+    /// Who started the run: "you", "schedule", or an agent outside 9Flow.
+    pub by: String,
+    /// See `Flow::version`.
+    pub version: u64,
     pub used: Usage,
     /// How long it took and what it cost, once it is over.
     pub cost: Option<String>,
@@ -133,6 +137,8 @@ impl AgentInfo {
             log: vec![],
             state: State::Working,
             started: Instant::now(),
+            by: "you".into(),
+            version: 0,
             used: Usage::default(),
             cost: None,
             unsure: None,

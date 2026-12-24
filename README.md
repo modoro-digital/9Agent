@@ -19,6 +19,9 @@ cargo run                            # the browser; run flows from the panel on 
 - **Showing is doing:** while you teach, the agent acts on the real site. It still asks before clicks such as buy or send.
 - **Flows** are files in `flows/`: a start page and steps in plain words for each agent. Agents in one flow work at the same time, each in its own tab with its own cursor.
 - **Learned once, repeated without AI:** a step that is the same every day is repeated from memory and uses no tokens. The AI is asked only for steps that depend on what the page shows that day, such as opening the cheapest item, and to write the report from the pages that were read. If a button is gone, or a click does not lead where it used to, the AI redoes that one step and the flow remembers the new way. After each run you see how long it took, how often the AI was called and how many tokens it used. This works for flows made of steps (`[[step]]`), which is what teaching saves; flows written as `[[agent]]` always use the AI.
+- **Schedules:** open Schedule under a flow and choose times, such as `09:00, 17:30`, or every so many minutes, and the days. There you also choose what happens before steps such as buy or send: wait for you, go ahead, or refuse. Flows run while 9Flow is open and the computer is awake. A time missed by up to 12 hours is made up for once. A flow never starts while its last run is still going, and never starts over after a crash. On a Mac, closing the window keeps 9Flow running if a flow is scheduled; Quit ends it.
+- **Earlier runs:** each flow shows when it last ran, whether it worked, what it cost, and how many of its last ten runs worked. The full list is in `runs.jsonl`.
+- **Sign-ins** are kept between starts in the `profile` folder, which only your user account can open. 9Flow does not encrypt it, so turn on FileVault and do not share that folder. Sign-ins from a session that crashed are lost, because they are saved when 9Flow quits.
 - **Never twice:** if a page does not show whether a step such as buy or send worked, the run stops and tells you. It does not try again.
 - **Reports** are saved as Markdown in `reports/`.
 - **Model:** choose GPT or Claude under "Run on". GPT uses your ChatGPT plan through the [Codex CLI](https://developers.openai.com/codex/cli): install it and sign in with `codex login`, no API key needed. Claude uses your API key: enter it under Model, where you can also save it in the macOS Keychain, or set `ANTHROPIC_API_KEY`, and each run is billed to your account. Either way, the pages an agent reads are sent to the model.
@@ -36,7 +39,7 @@ claude mcp add 9flow -- "$PWD/target/debug/9flow" mcp --home "$PWD"
 codex mcp add 9flow -- "$PWD/target/debug/9flow" mcp --home "$PWD"
 ```
 
-- The window opens when the other agent opens its first tab, and closes when that agent disconnects. It is a separate window: it does not share sign-ins with one you opened yourself.
+- The window opens when the other agent opens its first tab, and closes when that agent disconnects. While you have a 9Flow window of your own open on the same folder, it is a separate window without your sign-ins and schedules.
 - The same rules apply as for 9Flow's own agents. Questions such as "Click Buy now?" appear in the 9Flow window, and only you can answer them there.
 - Some clients give up on a step after a minute, before you may have answered. In Codex, raise `tool_timeout_sec` for this server. A step the client gave up on is dropped, even if you allow it later.
 - Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`. `--site example.com` limits it to that site, and `--read-only` makes it refuse steps such as buy or send.

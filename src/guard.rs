@@ -47,11 +47,13 @@ impl Opened {
         place(url).is_some_and(|p| self.0.lock().expect("never held across a panic").get(&p) == Some(&Some(true)))
     }
 
-    /// Whether `place` may be connected to at an address that is private or not.
+    /// Whether `place` may be connected to, given whether its addresses are private. A name with both kinds counts as
+    /// public, and its private ones are refused.
     fn allows(&self, place: &str, private: bool) -> bool {
         let mut all = self.0.lock().expect("never held across a panic");
         let known = all.get_mut(place).map(|first| *first.get_or_insert(private));
-        !private || known == Some(true)
+        // An opened place keeps to the side it was on.
+        known.map_or(!private, |known| known == private)
     }
 }
 
@@ -119,11 +121,13 @@ async fn connect(place: &str, opened: &Opened) -> Result<TcpStream, &'static str
     let port: u16 = port.parse().map_err(|_| "400 Bad Request")?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let found = tokio::net::lookup_host((host, port)).await.map_err(|_| "502 Bad Gateway")?;
+    let found: Vec<_> = found.collect();
+    let all_private = found.iter().all(|a| is_private(a.ip()));
     let mut answer = "502 Bad Gateway";
     // Connects to the very address that was checked, so a second lookup cannot give another one.
     for address in found {
-        if !opened.allows(place, is_private(address.ip())) {
-            eprintln!("blocked {place}: it leads to the local or private address {}", address.ip());
+        if is_private(address.ip()) != all_private || !opened.allows(place, all_private) {
+            eprintln!("blocked {place}: it leads to {}, which it may not", address.ip());
             answer = "403 Forbidden";
             continue;
         }
