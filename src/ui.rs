@@ -10,8 +10,10 @@ use egui::{
 use servo::{LoadStatus, RenderingContext};
 
 use crate::agent::Provider;
+use crate::approvals::Approvals;
 use crate::chat::{self, Chat};
 use crate::flow::Flow;
+use crate::limits::{Access, Permissions};
 use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::tab::{State, Tab};
 use crate::teach::Teach;
@@ -44,12 +46,15 @@ pub enum Cmd {
     Say(String),
     RepeatLesson,
     SaveLesson,
-    SaveMotion(PathBuf, Motion),
+    SaveApprovals(PathBuf, Approvals),
+    SaveSettings(PathBuf, Motion, Permissions),
     #[cfg(target_os = "macos")]
     SaveKey,
     #[cfg(target_os = "macos")]
     ForgetKey,
     Answer(u64, bool),
+    /// Yes, and from now on without asking in this flow.
+    AllowAlways(u64),
     Stop(u64),
     OpenReport(PathBuf),
 }
@@ -208,6 +213,22 @@ fn toolbar(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     });
 }
 
+/// The buttons under a question about a step.
+pub fn approval(ui: &mut Ui, tab: &Tab, cmds: &mut Vec<Cmd>) {
+    ui.horizontal_wrapped(|ui| {
+        for (text, yes) in [("Allow once", true), ("Don't allow", false)] {
+            if ui.button(text).clicked() {
+                cmds.push(Cmd::Answer(tab.id, yes));
+            }
+        }
+        let saved = tab.agent.as_ref().is_some_and(|a| a.flow_file.is_some());
+        let about = "This exact button on this site, in this flow only";
+        if saved && tab.offer.is_some() && ui.button("Always in this Flow").on_hover_text(about).clicked() {
+            cmds.push(Cmd::AllowAlways(tab.id));
+        }
+    });
+}
+
 /// Returns whether the person settled on a new value.
 fn motion(ui: &mut Ui, path: &std::path::Path, motion: &mut Motion) -> bool {
     ui.push_id(path, |ui| {
@@ -233,6 +254,61 @@ fn motion(ui: &mut Ui, path: &std::path::Path, motion: &mut Motion) -> bool {
     .inner
 }
 
+/// Returns whether the person settled on a new value.
+fn permissions(ui: &mut Ui, path: &std::path::Path, permissions: &mut Permissions, approvals: &mut Approvals) -> bool {
+    ui.push_id((path, "permissions"), |ui| {
+        ui.collapsing("Permissions", |ui| {
+            let mut set = false;
+            // Two settings, one question for the person: what happens before a step such as buy or send.
+            let now = (permissions.access, approvals.never_ask);
+            let mut choice = if now.0 == Access::Read { (Access::Read, false) } else { now };
+            for (value, name, about) in [
+                ((Access::Ask, false), "Ask me first", "Asks before steps such as buy, send or delete"),
+                (
+                    (Access::Ask, true),
+                    "Never ask",
+                    "Does every step of this flow by itself, buying and sending included",
+                ),
+                ((Access::Read, false), "Read only", "Refuses those steps, and typing outside search boxes"),
+            ] {
+                ui.radio_value(&mut choice, value, name).on_hover_text(about);
+            }
+            set |= choice.0 != permissions.access;
+            (permissions.access, approvals.never_ask) = choice;
+            let mut gone = None;
+            for (i, step) in approvals.allow.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Always allowed: {} on {}", short(&step.button, 24), step.site));
+                    if ui.small_button("Remove").clicked() {
+                        gone = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = gone {
+                approvals.allow.remove(i);
+            }
+            ui.label("Sites it may open");
+            // Kept as typed until the person is done, or a space or comma could never be written.
+            let id = ui.id().with("sites");
+            let mut text = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| permissions.sites.join(", "));
+            let field =
+                ui.add(TextEdit::singleline(&mut text).hint_text("Any public site").desired_width(f32::INFINITY));
+            if field.lost_focus() {
+                let words = text.split([',', ' ']).filter(|w| !w.is_empty());
+                permissions.sites = words.map(str::to_lowercase).collect();
+                ui.data_mut(|d| d.remove::<String>(id));
+                set = true;
+            } else if field.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, text));
+            }
+            set
+        })
+        .body_returned
+        .unwrap_or(false)
+    })
+    .inner
+}
+
 fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.label(RichText::new("9Agent").size(20.).strong().color(VIOLET));
@@ -251,8 +327,14 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                         let n = flow.agents.len();
                         ui.label(format!("{} ({n} agent{})", flow.name, if n == 1 { "" } else { "s" }));
                     });
-                    if motion(ui, path, &mut flow.motion) {
-                        shell.cmds.push(Cmd::SaveMotion(path.clone(), flow.motion));
+                    let approvals = flow.approvals.clone();
+                    if motion(ui, path, &mut flow.motion)
+                        | permissions(ui, path, &mut flow.permissions, &mut flow.approvals)
+                    {
+                        shell.cmds.push(Cmd::SaveSettings(path.clone(), flow.motion, flow.permissions.clone()));
+                    }
+                    if approvals != flow.approvals {
+                        shell.cmds.push(Cmd::SaveApprovals(path.clone(), flow.approvals.clone()));
                     }
                 }
                 Err(e) => {
@@ -336,13 +418,7 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                         }
                         State::Approval(request) => {
                             ui.colored_label(WARN, request);
-                            ui.horizontal(|ui| {
-                                for (text, yes) in [("Allow once", true), ("Don't allow", false)] {
-                                    if ui.button(text).clicked() {
-                                        shell.cmds.push(Cmd::Answer(tab.id, yes));
-                                    }
-                                }
-                            });
+                            approval(ui, tab, &mut shell.cmds);
                         }
                     }
                     for line in agent.log.iter().rev().take(5).rev() {

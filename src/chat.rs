@@ -13,7 +13,7 @@ use servo::RenderingContext;
 use crate::flow::Flow;
 use crate::tab::{State, Tab};
 use crate::teach::{Line, Status, Taught, Teach};
-use crate::ui::{BG, BLUE, Cmd, GOOD, MUTED, PANEL, RAISED, Shell, TEXT, VIOLET, WARN, short};
+use crate::ui::{BG, BLUE, Cmd, GOOD, MUTED, PANEL, RAISED, Shell, TEXT, VIOLET, WARN, approval, short};
 
 const BUBBLE: f32 = 60.;
 const EDGE: f32 = 14.;
@@ -267,13 +267,7 @@ fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
         }
         Some(State::Approval(what)) => {
             ui.colored_label(WARN, what);
-            ui.horizontal(|ui| {
-                for (text, yes) in [("Allow once", true), ("Don't allow", false)] {
-                    if ui.button(text).clicked() {
-                        cmds.push(Cmd::Answer(tab.id, yes));
-                    }
-                }
-            });
+            approval(ui, tab, cmds);
         }
         _ => drop(ui.colored_label(MUTED, "Working on the page")),
     }

@@ -241,12 +241,25 @@ impl Teach {
             done: vec![],
         };
         let steps = std::iter::once(open).chain(self.steps.iter().map(|s| s.step.clone())).collect();
-        // The person may have set the motion since the last save.
+        // The person may have changed the settings since the last save.
         let old = self.saved.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
-        let motion = old.and_then(|t| crate::flow::parse(&t).ok()).map(|f| f.motion).unwrap_or_default();
-        let flow = Flow { name: self.name.trim().to_owned(), motion, agents: vec![], steps };
+        let old = old.and_then(|t| crate::flow::parse(&t).ok());
+        let (motion, permissions) = old.map(|f| (f.motion, f.permissions)).unwrap_or_default();
+        let flow = Flow {
+            name: self.name.trim().to_owned(),
+            motion,
+            permissions,
+            agents: vec![],
+            steps,
+            path: None,
+            approvals: Default::default(),
+        };
         let path = crate::flow::save(&flow, dir, self.saved.as_deref())?;
-        self.agent_says(format!("Saved as \"{}\". You can run it any time.", flow.name));
+        self.agent_says(format!(
+            "Saved as \"{}\". You can run it any time. It asks you before steps such as buy or send; you can change that \
+             under Permissions, on the right.",
+            flow.name
+        ));
         self.saved = Some(path);
         Ok(())
     }

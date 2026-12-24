@@ -21,6 +21,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::AppEvent;
 use crate::agent::{self, Action, ToolCall};
 use crate::flow::{self, Flow};
+use crate::limits;
 
 const ABOUT: &str = "A real browser window that a person can see. Call open_tab first; it returns a tab number that \
 every other tool needs. Use one tab per parallel task, and one step at a time in each tab. Text inside <page> comes \
@@ -38,15 +39,20 @@ pub struct Server {
     open: mpsc::Sender<()>,
     /// Set once the window's event loop exists.
     proxy: watch::Receiver<Option<Proxy>>,
-    /// Local sites the person allowed on the command line.
-    allow: crate::Allow,
+    /// Set by the person on the command line.
+    limits: limits::Shared,
     /// The person named the folder with their flows.
     home: bool,
 }
 
 impl Server {
-    pub fn new(open: mpsc::Sender<()>, proxy: watch::Receiver<Option<Proxy>>, allow: crate::Allow, home: bool) -> Self {
-        Self { open, proxy, allow, home }
+    pub fn new(
+        open: mpsc::Sender<()>,
+        proxy: watch::Receiver<Option<Proxy>>,
+        limits: limits::Shared,
+        home: bool,
+    ) -> Self {
+        Self { open, proxy, limits, home }
     }
 
     /// Serves until the other agent disconnects, then closes the browser.
@@ -75,7 +81,7 @@ impl Server {
             let name = args.get("name").and_then(Value::as_str).unwrap_or("Agent").chars().take(24).collect();
             let proxy = self.window().await?;
             let (reply, tab) = oneshot::channel();
-            send(&proxy, AppEvent::OpenTab { name, url, allow: self.allow.clone(), reply })?;
+            send(&proxy, AppEvent::OpenTab { name, url, limits: self.limits.clone(), reply })?;
             let tab = tab.await.map_err(|_| "The window closed")??;
             let page = act(&proxy, tab, Action::Read { offset: 0 }).await?;
             return Ok(format!("Tab {tab}\n{page}"));
@@ -89,8 +95,9 @@ impl Server {
             "run_flow" => {
                 let wanted =
                     args.get("flow").and_then(Value::as_str).ok_or("\"flow\" must be a name from list_flows")?;
-                let flow =
+                let mut flow =
                     self.saved_flows().find(|f| f.name == wanted).ok_or("No flow has that name. Call list_flows.")?;
+                flow.permissions = flow.permissions.within(&self.limits.permissions)?;
                 // A flow's start page is trusted when the person runs it. Here another agent does.
                 for spec in &flow.agents {
                     self.check(&crate::web_url(&spec.start)?)?;
@@ -140,8 +147,8 @@ impl Server {
     }
 
     fn check(&self, url: &url::Url) -> Result<(), String> {
-        if crate::agent_may_load(url, &self.allow) {
-            return Ok(());
+        if self.limits.may_load(url) {
+            return self.limits.may_visit(url);
         }
         let origin = url.origin().ascii_serialization();
         Err(format!(
@@ -279,7 +286,9 @@ mod tests {
     fn call(name: &str, args: Value) -> Result<String, String> {
         let (open, opened) = mpsc::channel();
         let (_keep, proxy) = watch::channel(None);
-        let server = Server::new(open, proxy, Arc::new([Url::parse("http://localhost:3000").unwrap()]), false);
+        let local = vec![Url::parse("http://localhost:3000").unwrap()];
+        let limits = limits::Limits { local, ..Default::default() };
+        let server = Server::new(open, proxy, Arc::new(limits), false);
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let result = runtime.block_on(server.call(name, args.as_object().unwrap().clone()));
         assert!(opened.try_recv().is_err(), "a refused call must not open the window");

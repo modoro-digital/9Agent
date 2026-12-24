@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::approvals::Approvals;
+use crate::limits::{Limits, Permissions};
 use crate::motion::Motion;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -15,11 +17,18 @@ pub struct Flow {
     pub name: String,
     #[serde(default)]
     pub motion: Motion,
+    #[serde(default)]
+    pub permissions: Permissions,
     /// What runs. For a flow of steps, `parse` fills this in from them.
     #[serde(rename = "agent", default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentSpec>,
     #[serde(rename = "step", default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+    /// The file it was read from.
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
+    #[serde(skip)]
+    pub approvals: Approvals,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -113,8 +122,11 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         (false, None) => {}
     }
     flow.motion.check()?;
+    flow.permissions.check()?;
     for a in &flow.agents {
-        crate::web_url(&a.start).map_err(|e| format!("agent \"{}\": {e}", a.name))?;
+        let start = crate::web_url(&a.start).map_err(|e| format!("agent \"{}\": {e}", a.name))?;
+        let limits = Limits { local: vec![start.clone()], permissions: flow.permissions.clone(), ..Default::default() };
+        limits.may_visit(&start).map_err(|e| format!("agent \"{}\" cannot open its start page: {e}", a.name))?;
         if a.steps.is_empty() && a.script.is_empty() {
             return Err(format!("agent \"{}\" has no steps", a.name));
         }
@@ -154,20 +166,29 @@ pub fn write_new(dir: &Path, name: &str, ext: &str, text: &str) -> Result<PathBu
     unreachable!()
 }
 
-/// Writes only the motion setting, so the person's comments and layout stay as they are.
-pub fn save_motion(path: &Path, motion: Motion) -> Result<(), String> {
+/// Writes only these settings, so the person's comments and layout stay as they are.
+pub fn save_settings(path: &Path, motion: Motion, permissions: &Permissions) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    std::fs::write(path, with_motion(&text, motion)?).map_err(|e| e.to_string())
+    std::fs::write(path, with_settings(&text, motion, permissions)?).map_err(|e| e.to_string())
 }
 
-fn with_motion(text: &str, motion: Motion) -> Result<String, String> {
+fn with_settings(text: &str, motion: Motion, permissions: &Permissions) -> Result<String, String> {
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut table = toml_edit::InlineTable::new();
     table.insert("style", motion.style.name().into());
     // Through text, or 1.2 would be written as 1.2000000476837158.
     table.insert("speed", format!("{:.1}", motion.speed).parse::<f64>().expect("a number").into());
     doc["motion"] = toml_edit::value(table);
-    Ok(doc.to_string())
+    let mut table = toml_edit::InlineTable::new();
+    table.insert("access", permissions.access.name().into());
+    table.insert("sites", permissions.sites.iter().map(String::as_str).collect::<toml_edit::Array>().into());
+    if *permissions != Permissions::default() || doc.contains_key("permissions") {
+        doc["permissions"] = toml_edit::value(table);
+    }
+    let text = doc.to_string();
+    // A setting that would make the flow unusable is not saved.
+    parse(&text)?;
+    Ok(text)
 }
 
 /// Every flow in `dir`, with broken files kept as errors so the UI can show them.
@@ -179,7 +200,11 @@ pub fn load_dir(dir: &Path) -> Vec<(PathBuf, Result<Flow, String>)> {
     paths
         .into_iter()
         .map(|p| {
-            let flow = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| parse(&t));
+            let mut flow = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| parse(&t));
+            if let Ok(flow) = &mut flow {
+                flow.approvals = crate::approvals::load(Path::new(""), &p);
+                flow.path = Some(p.clone());
+            }
             (p, flow)
         })
         .collect()
@@ -205,13 +230,16 @@ mod tests {
     }
 
     #[test]
-    fn saving_the_motion_keeps_the_rest_of_the_file() {
+    fn saving_the_settings_keeps_the_rest_of_the_file() {
+        use crate::limits::Access;
         use crate::motion::Style;
+        let permissions = Permissions { access: Access::Read, sites: vec!["a.com".into()] };
         let agent = "[[agent]]\nname = 'a' # mine\nstart = 'https://a.com'\nsteps = ['x']\n";
         let motion = Motion { style: Style::Fast, speed: 1.2 };
         for before in ["", "motion = { speed = 3 }\n", "[motion]\nstyle = 'natural'\n"] {
-            let text = with_motion(&format!("# Note\nname = 'x'\n{before}\n{agent}"), motion).unwrap();
-            assert_eq!(parse(&text).unwrap().motion, motion, "{text}");
+            let text = with_settings(&format!("# Note\nname = 'x'\n{before}\n{agent}"), motion, &permissions).unwrap();
+            let flow = parse(&text).unwrap();
+            assert_eq!((flow.motion, flow.permissions), (motion, permissions.clone()), "{text}");
             assert!(text.starts_with("# Note\nname = 'x'\n") && text.ends_with(agent), "{text}");
         }
         assert!(parse(&format!("name = 'x'\nmotion = {{ speed = 0 }}\n{agent}")).is_err());

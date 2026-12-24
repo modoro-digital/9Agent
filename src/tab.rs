@@ -18,7 +18,9 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::Action;
+use crate::approvals;
 use crate::flow::ScriptStep;
+use crate::limits::{self, Access};
 use crate::motion::Motion;
 
 const PAGE_JS: &str = include_str!("page.js");
@@ -98,8 +100,9 @@ pub struct AgentInfo {
     pub name: String,
     /// Which run works here. 0 for an agent outside 9Agent.
     pub run: u64,
-    /// The only local sites it may open: the page its flow starts on, or those the person allowed for MCP.
-    pub allow: crate::Allow,
+    pub limits: limits::Shared,
+    /// Where its flow is saved, to remember a step the person always allows.
+    pub flow_file: Option<PathBuf>,
     /// `None` for an agent outside 9Agent that works this tab over MCP.
     pub task: Option<AbortHandle>,
     pub log: Vec<String>,
@@ -139,6 +142,8 @@ pub struct Tab {
     pub cursor: DevicePoint,
     pub clicked: Option<Instant>,
     pub motion: Motion,
+    /// The step waiting for a yes, if it can be told apart from others next time.
+    pub offer: Option<approvals::Step>,
     /// What the agent did here, while the person is teaching it.
     pub recorded: Option<Vec<ScriptStep>>,
     job: Option<Job>,
@@ -159,6 +164,7 @@ impl Tab {
             cursor,
             clicked: None,
             motion,
+            offer: None,
             recorded: None,
             job: None,
             script_no: 0,
@@ -185,6 +191,13 @@ impl Tab {
         reply: oneshot::Sender<Result<String, String>>,
         proxy: &EventLoopProxy<AppEvent>,
     ) {
+        if let (Action::Navigate(url), Some(agent)) = (&action, &self.agent)
+            && let Err(why) = agent.limits.may_visit(url)
+        {
+            self.log(format!("Refused: {}", url.host_str().unwrap_or("a page")));
+            let _ = reply.send(Err(why));
+            return;
+        }
         let refusal = match (&self.job, self.agent.as_ref().map(|a| &a.state)) {
             // Without an agent, the tab is the person's own again.
             (_, None) => Some("This run has ended. Do not continue."),
@@ -368,9 +381,9 @@ impl Tab {
             return;
         }
         if let (Some(agent), Some(url)) = (&self.agent, self.webview.url())
-            && !crate::agent_may_load(&url, &agent.allow)
+            && let Err(why) = agent.limits.may_visit(&url)
         {
-            return self.finish(Err("Agents may not open or read local or private addresses.".into()));
+            return self.finish(Err(why));
         }
         let Some(job) = &mut self.job else { return };
         let page = result.and_then(|t| {
@@ -450,7 +463,13 @@ impl Tab {
                 page["posts"] == true || page["unnamed"] == true || is_sensitive(&label, page["link"] == true),
             ),
         };
-        let sensitive = sensitive && job.allowed.as_ref() != Some(&what);
+        let read_only = self.agent.as_ref().is_some_and(|a| a.limits.permissions.access == Access::Read);
+        let types = matches!(job.action, Action::Type { .. }) && page["enter_sends"] == true;
+        if read_only && (sensitive || types) {
+            return self.finish(Err("This agent may only read, so this step is not allowed. Go on without it.".into()));
+        }
+        let ahead = self.agent.as_ref().is_some_and(|a| a.limits.approvals.covers(&site, &label));
+        let sensitive = sensitive && !ahead && job.allowed.as_ref() != Some(&what);
         if !sensitive && let Some((at, step)) = &job.arrived {
             if *step != what {
                 return self.finish(Err("The element changed before the click. Call read_page.".into()));
@@ -502,6 +521,9 @@ impl Tab {
             }
         }
         if sensitive {
+            // A button without words could be any button.
+            let named = page["unnamed"] != true;
+            self.offer = named.then_some(approvals::Step { site, button: label });
             self.set_state(State::Approval(what));
         }
     }
@@ -585,10 +607,8 @@ pub fn press_key(webview: &WebView, key: Key, modifiers: Modifiers) {
 }
 
 fn is_sensitive(label: &str, link: bool) -> bool {
-    let words: Vec<_> = label.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_owned).collect();
-    let text = format!(" {} ", words.join(" "));
     // Long links are headlines and search results.
-    (!link || label.chars().count() <= 40) && SENSITIVE.iter().any(|w| text.contains(&format!(" {w} ")))
+    (!link || label.chars().count() <= 40) && limits::mentions(label, SENSITIVE)
 }
 
 /// Escapes page text so that no field can form the closing `</page>` tag, however it is split up.

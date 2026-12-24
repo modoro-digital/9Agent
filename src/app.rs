@@ -12,7 +12,7 @@ use euclid::Scale;
 use servo::{
     ClipboardAction, CompositionEvent, CompositionState, CreateNewWebViewRequest, DevicePoint, ImeEvent, InputEvent,
     Key, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, NavigationRequest,
-    RenderingContext, Servo, ServoBuilder, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
+    Preferences, RenderingContext, Servo, ServoBuilder, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
     WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use tokio::runtime::Handle;
@@ -26,7 +26,10 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{UserAttentionType, Window, WindowId};
 
 use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
+use crate::approvals;
 use crate::flow::{self, Flow};
+use crate::guard;
+use crate::limits::{self, Limits};
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
 use crate::{AppEvent, Start, Waker};
@@ -43,10 +46,11 @@ const FRAME: Duration = Duration::from_millis(16);
 struct Inbox {
     repaint: RefCell<Vec<WebView>>,
     /// With the limits of the agent whose tab asked, if any.
-    popups: RefCell<Vec<(CreateNewWebViewRequest, Option<crate::Allow>)>>,
+    popups: RefCell<Vec<(CreateNewWebViewRequest, Option<limits::Shared>)>>,
     crashed: RefCell<Vec<WebView>>,
-    /// Tabs worked by agents, with the local sites each may open.
-    agents: RefCell<HashMap<WebViewId, crate::Allow>>,
+    /// Tabs worked by agents, with the limits of each.
+    agents: RefCell<HashMap<WebViewId, limits::Shared>>,
+    opened: guard::Opened,
 }
 
 impl WebViewDelegate for Inbox {
@@ -54,8 +58,8 @@ impl WebViewDelegate for Inbox {
         self.repaint.borrow_mut().push(webview);
     }
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
-        let allow = self.agents.borrow().get(&parent.id()).cloned();
-        self.popups.borrow_mut().push((request, allow));
+        let limits = self.agents.borrow().get(&parent.id()).cloned();
+        self.popups.borrow_mut().push((request, limits));
     }
     /// No website may send a tab to a local file or another program.
     fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
@@ -70,13 +74,23 @@ impl WebViewDelegate for Inbox {
     /// ask again after a redirect; `Tab::script_done` keeps the agent from reading where that led.
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
         let url = load.request().url.clone().into_url();
-        let blocked = self.agents.borrow().get(&webview.id()).is_some_and(|allow| !crate::agent_may_load(&url, allow));
-        if blocked {
+        let limits = self.agents.borrow().get(&webview.id()).cloned();
+        let page = load.request().is_for_main_frame;
+        let refused = limits.is_some_and(|l| if page { l.may_visit(&url).is_err() } else { !l.may_load(&url) });
+        if !refused {
+            // Of agents' loads, only local sites they were given: a public name must not lead to a private address.
+            if self
+                .agents
+                .borrow()
+                .get(&webview.id())
+                .is_none_or(|l| l.local.iter().any(|a| a.origin() == url.origin()))
+            {
+                self.opened.add(&url);
+            }
+        } else {
             eprintln!("blocked an agent's tab from loading {url}");
             let mut answer = load.intercept(WebResourceResponse::new(url));
-            answer.send_body_data(
-                b"<p>9Agent blocked this address: agents may not open local or private addresses.".to_vec(),
-            );
+            answer.send_body_data(b"<p>9Agent blocked this address: it is outside what this agent may open.".to_vec());
             answer.finish();
         }
     }
@@ -133,7 +147,7 @@ impl ApplicationHandler<AppEvent> for App {
         if self.browser.is_some() {
             return;
         }
-        let mut browser = Browser::open(event_loop, &self.proxy);
+        let mut browser = Browser::open(event_loop, &self.proxy, &self.runtime);
         match std::mem::replace(&mut self.start, Start::Home) {
             Start::Flow(flow) => browser.run_flow_from_window(flow, &self.runtime, &self.proxy),
             Start::Mcp => {}
@@ -153,11 +167,11 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Quit => event_loop.exit(),
-            AppEvent::OpenTab { name, url, allow, reply } => {
+            AppEvent::OpenTab { name, url, limits, reply } => {
                 let result = if b.tabs.len() >= TABS_MAX {
                     Err(format!("{TABS_MAX} tabs are open already. Close one first."))
                 } else {
-                    let id = b.open_agent_tab(name, url, allow);
+                    let id = b.open_agent_tab(name, url, limits);
                     b.shell.grid = b.tabs.len() > 1;
                     Ok(id)
                 };
@@ -282,7 +296,7 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 impl Browser {
-    fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>) -> Self {
+    fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, runtime: &Handle) -> Self {
         let window = event_loop
             .create_window(
                 Window::default_attributes().with_title("9Agent").with_inner_size(LogicalSize::new(1440., 900.)),
@@ -300,7 +314,20 @@ impl Browser {
         context.make_current().expect("could not use graphics");
         let egui = EguiGlow::new(event_loop, context.glow_gl_api(), None, None, false);
         ui::style(&egui.egui_ctx);
-        let servo = ServoBuilder::default().event_loop_waker(Box::new(Waker(proxy.clone()))).build();
+        let inbox = Rc::<Inbox>::default();
+        let mut preferences = Preferences::default();
+        // A proxy from the environment may be the only way out, for example at work. It stays in charge then.
+        let own_proxy = [&preferences.network_http_proxy_uri, &preferences.network_https_proxy_uri];
+        let notice = if own_proxy.iter().any(|p| !p.is_empty()) {
+            Some("You use a network proxy, so 9Agent cannot check where redirects and site names lead.".into())
+        } else {
+            let address = guard::start(runtime, inbox.opened.clone()).expect("could not start the network guard");
+            preferences.network_http_proxy_uri = address.clone();
+            preferences.network_https_proxy_uri = address;
+            None
+        };
+        let waker = Box::new(Waker(proxy.clone()));
+        let servo = ServoBuilder::default().preferences(preferences).event_loop_waker(waker).build();
         let shell = Shell {
             location: String::new(),
             editing: false,
@@ -318,7 +345,7 @@ impl Browser {
             },
             gpt_model: String::new(),
             flows: flow::load_dir(Path::new("flows")),
-            notice: None,
+            notice,
             teach: Default::default(),
             chat: Default::default(),
             cmds: vec![],
@@ -329,7 +356,7 @@ impl Browser {
             egui,
             servo,
             context,
-            inbox: Rc::default(),
+            inbox,
             shell,
             next_id: 1,
             runs: 0,
@@ -356,12 +383,12 @@ impl Browser {
     fn pump(&mut self) {
         self.servo.spin_event_loop();
         let popups = self.inbox.popups.take();
-        for (request, allow) in popups {
+        for (request, limits) in popups {
             let id = self.add_tab(|ctx| request.builder(ctx));
             // A popup keeps the limits of the agent's tab it came from.
-            if let (Some(allow), Some(tab)) = (allow, self.tab(id)) {
+            if let (Some(limits), Some(tab)) = (limits, self.tab(id)) {
                 let webview = tab.webview.id();
-                self.inbox.agents.borrow_mut().insert(webview, allow);
+                self.inbox.agents.borrow_mut().insert(webview, limits);
             }
         }
         let crashed = self.inbox.crashed.take();
@@ -403,18 +430,43 @@ impl Browser {
         }
     }
 
+    /// Remembers the waiting step for its flow, for the rest of this run too.
+    fn allow_always(&mut self, id: u64) -> Result<(), String> {
+        let tab = self.tab(id).ok_or("the tab is closed")?;
+        let step = tab.offer.take().ok_or("this button has no words to know it by")?;
+        let agent = tab.agent.as_mut().ok_or("the agent has ended")?;
+        let file = agent.flow_file.clone().ok_or("this flow is not saved")?;
+        let mut approvals = approvals::load(Path::new(""), &file);
+        approvals.allow.push(step);
+        approvals::save(Path::new(""), &file, &approvals)?;
+        let Limits { local, permissions, .. } = &*agent.limits;
+        let limits = Arc::new(Limits { local: local.clone(), permissions: permissions.clone(), approvals });
+        agent.limits = limits.clone();
+        let webview = tab.webview.id();
+        self.inbox.agents.borrow_mut().insert(webview, limits);
+        self.shell.flows = flow::load_dir(Path::new("flows"));
+        Ok(())
+    }
+
     fn new_run(&mut self) -> u64 {
         self.runs += 1;
         self.runs
     }
 
-    fn open_agent_tab(&mut self, name: String, url: Url, allow: crate::Allow) -> u64 {
+    fn open_agent_tab(&mut self, name: String, url: Url, limits: limits::Shared) -> u64 {
         let id = self.open_tab(url);
         if let Some(tab) = self.tab(id) {
             let webview = tab.webview.id();
-            tab.agent =
-                Some(AgentInfo { name, run: 0, allow: allow.clone(), task: None, log: vec![], state: State::Working });
-            self.inbox.agents.borrow_mut().insert(webview, allow);
+            tab.agent = Some(AgentInfo {
+                name,
+                run: 0,
+                limits: limits.clone(),
+                flow_file: None,
+                task: None,
+                log: vec![],
+                state: State::Working,
+            });
+            self.inbox.agents.borrow_mut().insert(webview, limits);
         }
         id
     }
@@ -441,12 +493,18 @@ impl Browser {
         let many = flow.agents.len() > 1;
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
             let url = crate::web_url(&spec.start).expect("checked when the flow was read");
-            let id = self.open_agent_tab(spec.name.clone(), url.clone(), Arc::new([url]));
+            let limits = Arc::new(Limits {
+                local: vec![url.clone()],
+                permissions: flow.permissions.clone(),
+                approvals: flow.approvals.clone(),
+            });
+            let id = self.open_agent_tab(spec.name.clone(), url, limits);
             let run = self.new_run();
             let job = Job { tab: id, run, flow: flow.name.clone(), name: spec.name, kit: Kit::Flow };
             let task = runtime.spawn(agent::run(job, brain, proxy.clone()));
             if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
                 agent.run = run;
+                agent.flow_file = flow.path.clone();
                 agent.task = Some(task.abort_handle());
             }
             if let Some(tab) = self.tab(id) {
@@ -517,19 +575,20 @@ impl Browser {
         let run = self.new_run();
         let job = Job { tab: id, run, flow: self.shell.teach.name.clone(), name: name.clone(), kit: Kit::Teach };
         let task = runtime.spawn(agent::run(job, brain, proxy.clone())).abort_handle();
-        let allow: crate::Allow = Arc::new([page]);
+        let limits = Arc::new(Limits { local: vec![page], ..Default::default() });
         if let Some(tab) = self.tab(id) {
             let webview = tab.webview.id();
             tab.recorded = Some(vec![]);
             tab.agent = Some(AgentInfo {
                 name,
                 run,
-                allow: allow.clone(),
+                limits: limits.clone(),
+                flow_file: None,
                 task: Some(task),
                 log: vec![],
                 state: State::Working,
             });
-            self.inbox.agents.borrow_mut().insert(webview, allow);
+            self.inbox.agents.borrow_mut().insert(webview, limits);
         }
         self.shell.teach.tab = Some(id);
         self.shell.chat.make_room();
@@ -618,8 +677,9 @@ impl Browser {
                     Err(e) => format!("Not removed: {e}"),
                 };
             }
-            Cmd::SaveMotion(path, motion) => {
-                self.shell.notice = flow::save_motion(&path, motion).err().map(|e| format!("Motion not saved: {e}"));
+            Cmd::SaveSettings(path, motion, permissions) => {
+                let saved = flow::save_settings(&path, motion, &permissions);
+                self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
             }
             Cmd::Say(text) => self.teach(&text, runtime, proxy),
             Cmd::RepeatLesson => self.repeat_lesson(runtime, proxy),
@@ -633,6 +693,18 @@ impl Browser {
             Cmd::Answer(id, yes) => {
                 if let Some(tab) = self.tab(id) {
                     tab.answer(yes, proxy);
+                }
+            }
+            Cmd::SaveApprovals(path, approvals) => {
+                let saved = approvals::save(Path::new(""), &path, &approvals);
+                self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
+            }
+            Cmd::AllowAlways(id) => {
+                if let Err(e) = self.allow_always(id) {
+                    self.shell.notice = Some(format!("Allowed once, but not remembered: {e}"));
+                }
+                if let Some(tab) = self.tab(id) {
+                    tab.answer(true, proxy);
                 }
             }
             Cmd::Stop(id) => {

@@ -24,6 +24,10 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - **CAPTCHA:** the agent stops and the person completes it. 9Agent does not solve or avoid CAPTCHAs.
 - **GPT:** runs through the owner's Codex CLI and ChatGPT sign-in, which 9Agent never reads. Codex gets one tab and
   nothing else: its commands, files, web search, plugins and own settings are switched off, over a read-only sandbox.
+- **Network guard:** Servo's connections go through a small proxy inside 9Agent, which looks up the address and connects
+  to the one it checked. Private addresses open only if the person opened them, or gave them to an agent.
+- **Approvals:** the owner decided that whether a step needs a yes is the user's choice, purchases included. Asking is the
+  default. Only 9Agent's window changes it; flow files cannot.
 - **Motion:** Natural or Fast per flow, for the person watching. No randomness, and never chosen by whether a site
   checks for bots.
 - **Teaching:** the agent works in the tab the person has open, under an agent's limits until it is done. It cannot act
@@ -97,3 +101,10 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - 2026-12-24: Fourth review. A correction is saved in the person's own words, never the model's; earlier chat goes to the
   model as JSON, so quoted website text cannot pose as the person; messages from a run that has ended are dropped, so a
   stopped agent cannot act in a tab that is the person's again. The person sees each step's wording before saving.
+- 2026-12-24: Network guard and permissions. In the running browser a redirect to 127.0.0.1 and two public names that lead
+  there got no answer, and the server behind them saw no request. This closes the redirect and name-lookup gaps above.
+  Still open: WebSockets do not use the guard (their address is checked as written), and a network proxy set in the
+  environment replaces the guard, which the window says. The same buying flow asked, bought unasked, or refused,
+  depending on the choice; "Always in this Flow" was pressed and the next run did not ask.
+- 2026-12-24: Direction from the owner: turn manual steps into automatic and accurate ones, with fewer tokens on later
+  runs; run on a schedule; send reports onward, for example through Composio; package flows to give away.

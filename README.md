@@ -21,7 +21,9 @@ cargo run                            # the browser; run flows from the panel on 
 - **Reports** are saved as Markdown in `reports/`.
 - **Model:** choose GPT or Claude under "Run on". GPT uses your ChatGPT plan through the [Codex CLI](https://developers.openai.com/codex/cli): install it and sign in with `codex login`, no API key needed. Claude uses your API key: enter it under Model, where you can also save it in the macOS Keychain, or set `ANTHROPIC_API_KEY`, and each run is billed to your account. Either way, the pages an agent reads are sent to the model.
 - **Motion:** each flow is either Natural (smooth, with pauses, easy to follow) or Fast, with a speed from 0.5 to 3. Set it in the panel, or in the flow file: `motion = { style = "fast", speed = 1.5 }`. It is there for you to watch; it is not a way past bot checks.
-- **You stay in charge:** an agent asks before clicks such as buy, send or delete, cannot fill in passwords or card details, and stops at a CAPTCHA for you to complete. Google Search sometimes shows one.
+- **You decide what needs a yes:** by default an agent asks before clicks such as buy, send or delete. Under Permissions, choose for each flow: Ask me first, Never ask (it buys and sends by itself), or Read only (it refuses those steps). When it asks, "Always in this Flow" allows that one button on that site from then on. Your choices are kept in `approvals.toml`, never in the flow file, so a flow you give away or receive does not carry them.
+- **Sites:** list the sites a flow may open, or leave it empty for any public site. This decides which pages open, not where a page loads its pictures and scripts from.
+- **Always the same:** agents cannot fill in passwords or card details, cannot reach your computer or local network, and stop at a CAPTCHA for you to complete.
 
 ## Use it from another agent (MCP)
 
@@ -35,7 +37,7 @@ codex mcp add 9agent -- "$PWD/target/debug/9agent" mcp --home "$PWD"
 - The window opens when the other agent opens its first tab, and closes when that agent disconnects. It is a separate window: it does not share sign-ins with one you opened yourself.
 - The same rules apply as for 9Agent's own agents. Questions such as "Click Buy now?" appear in the 9Agent window, and only you can answer them there.
 - Some clients give up on a step after a minute, before you may have answered. In Codex, raise `tool_timeout_sec` for this server. A step the client gave up on is dropped, even if you allow it later.
-- Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`.
+- Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`. `--site example.com` limits it to that site, and `--read-only` makes it refuse steps such as buy or send.
 - `--home` is the folder with `flows/` and `reports/`.
 
 ## Planned features
