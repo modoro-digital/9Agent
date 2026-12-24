@@ -10,6 +10,15 @@ A free, open-source AI browser for macOS and Windows, written in Rust and built 
 - **Deep Search:** gathers information from public pages and from accounts the user is signed in to (X, Reddit, email, CRM), then compiles it into a report.
 - **Local memory:** stores data on the user's device by default and encrypts login credentials.
 
+## Working with other agents (planned)
+
+9Agent is meant to be an open tool in a wider agent ecosystem, not only a standalone browser. Two modes are planned:
+
+- **Controlled by other agents:** an external agent uses 9Agent as its browser, sending it goals or individual actions and receiving the results.
+- **Running other agents inside 9Agent:** users connect the agents they already use and run them directly in the browser.
+
+The integration protocol has not been chosen yet. In both modes, the user should decide which agents get access, which sites and accounts they can use, and which actions need approval.
+
 ## Use cases
 
 - **Shopping:** compare products, prices, and reviews across stores, then prepare an order for the user to approve
