@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes target/9Flow.app from a release build, for the kind of Mac it runs on.
+# Makes 9Flow.app from a release build, for the kind of Mac it runs on.
 #
 # Left out on purpose: a paid Apple signature and notarizing. The app is signed for this computer only. A copy downloaded
 # from the internet would be stopped by macOS until its owner allows it.
@@ -12,7 +12,7 @@ binary=target/release/9flow
 # What the parts of the engine were built for decides which macOS can run it.
 oldest=$(otool -l "$binary" | awk '/minos/ { print $2; exit }')
 
-app=target/9Flow.app
+app=9Flow.app
 new=$(mktemp -d "$PWD/target/bundle.XXXXXX")/9Flow.app
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
 cp "$binary" "$new/Contents/MacOS/9flow"

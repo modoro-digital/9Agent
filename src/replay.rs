@@ -287,6 +287,11 @@ impl<'a> Run<'a> {
         }
         let last = span(self.steps, ix, end);
         let text = self.ask_model(ix, last, lost).await?;
+        if self.job.halted.load(Ordering::Relaxed) {
+            // Whatever the model made of it, the steps after this one may count on what did not happen.
+            let why = "something in it was not allowed, or it is not clear whether it worked. Look at the tab.";
+            return Err(Lost::Stop(why.into()).into());
+        }
         self.has_read |= self.steps[ix..=last].iter().any(|s| s.kind == Kind::Read);
         if self.reports_at(last) {
             self.report = Some((agent::save_report(self.job, &text)?, text));

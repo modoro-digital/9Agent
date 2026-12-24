@@ -16,6 +16,8 @@ cargo run                            # the browser; run flows from the panel on 
 cargo run -- --home .                # the same, with the flows of this repository
 ```
 
+To get an app for the Dock, run `scripts/bundle-mac.sh` and drag the `9Flow.app` it makes into Applications. It is signed for your own Mac only, so do not pass it on yet.
+
 Your flows, reports and settings are in `~/Library/Application Support/9Flow`. `--home` uses another folder.
 
 - **Teach by chat:** open a website and click the round robot bubble. Say what to do in your own words and language; the agent shows each step on the page. Press Fix on a step that is wrong and say what to change, then save it all as a flow. A saved step keeps what you asked, your corrections, what was clicked and what that led to. Drag the bubble to the left or right edge, or open the chat in full size.

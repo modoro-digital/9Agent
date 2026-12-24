@@ -37,6 +37,8 @@ pub struct Editor {
     pub file: Option<PathBuf>,
     /// The draft as it was last saved.
     saved: String,
+    /// The places it sent to then. One that is gone from the draft was taken out by the person.
+    sends: Vec<String>,
     pub chosen: Chosen,
     past: Vec<Flow>,
     next: Vec<Flow>,
@@ -67,6 +69,7 @@ impl Editor {
             flow,
             file: file.map(Path::to_owned),
             saved: String::new(),
+            sends: vec![],
             chosen: Chosen::Step(0),
             past: vec![],
             next: vec![],
@@ -79,9 +82,15 @@ impl Editor {
             leaving: false,
         };
         if file.is_some() {
-            editor.saved = editor.text()?;
+            editor.mark()?;
         }
         Ok(editor)
+    }
+
+    /// From here on, the draft counts as saved.
+    fn mark(&mut self) -> Result<(), String> {
+        (self.saved, self.sends) = (self.text()?, sends(&self.flow));
+        Ok(())
     }
 
     fn text(&self) -> Result<String, String> {
@@ -254,11 +263,11 @@ impl Editor {
         let mut flow = flow::parse(&self.text()?)?;
         flow.agents.clear();
         if let Some(now) = self.file.as_ref().map(|f| flow::load(f)).transpose()? {
-            keep(&mut flow, &now);
+            keep(&mut flow, &now, &self.sends);
         }
         let path = flow::save(&flow, dir, self.file.as_deref())?;
         self.flow = flow;
-        self.saved = self.text()?;
+        self.mark()?;
         self.file = Some(path.clone());
         self.leaving = false;
         Ok(path)
@@ -271,7 +280,7 @@ impl Editor {
             && !flow.steps.is_empty()
         {
             self.flow = flow;
-            self.saved = self.text().unwrap_or_default();
+            let _ = self.mark();
             if matches!(self.chosen, Chosen::Step(ix) if ix >= self.flow.steps.len()) {
                 self.chosen = Chosen::Flow;
             }
@@ -289,12 +298,16 @@ fn blank() -> Result<Flow, String> {
     Ok(flow)
 }
 
-fn keep(flow: &mut Flow, now: &Flow) {
+fn sends(flow: &Flow) -> Vec<String> {
+    flow.steps.iter().filter(|s| s.kind == Kind::Send).map(|s| s.name.clone()).collect()
+}
+
+fn keep(flow: &mut Flow, now: &Flow, before: &[String]) {
     (flow.motion, flow.permissions, flow.plain_report) = (now.motion, now.permissions.clone(), now.plain_report);
-    // Places to send to are added in the panel, at the end.
-    let sends = now.steps.iter().filter(|s| s.kind == Kind::Send);
-    let known = |s: &Step| flow.steps.iter().any(|f| f.kind == Kind::Send && f.name == s.name);
-    let new: Vec<_> = sends.filter(|s| !known(s)).cloned().collect();
+    // Places to send to are added in the panel, at the end, also while the draft was open.
+    let known = [sends(flow), before.to_vec()].concat();
+    let new = now.steps.iter().filter(|s| s.kind == Kind::Send && !known.contains(&s.name));
+    let new: Vec<_> = new.cloned().collect();
     flow.steps.extend(new);
     let mut left: Vec<_> = now.steps.iter().collect();
     // One that knows its way keeps it: two steps with the same words may read different things.
@@ -413,8 +426,11 @@ mod tests {
         now.steps.push(Step::new(Kind::Send, "Send to Slack"));
         mine.steps[2].prompt = "new words".into();
         mine.steps.swap(1, 2);
-        keep(&mut mine, &now);
+        keep(&mut mine, &now, &[]);
         assert_eq!((mine.steps[1].decide, mine.steps[2].decide), (None, Some(false)));
         assert!(mine.plain_report && mine.steps[3].kind == Kind::Send);
+        mine.steps.pop();
+        keep(&mut mine, &now, &["Send to Slack".into()]);
+        assert_eq!(mine.steps.len(), 3, "the person took it out, so nothing is sent");
     }
 }

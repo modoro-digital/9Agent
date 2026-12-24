@@ -22,6 +22,7 @@ use crate::replay::{Model, Plan};
 use crate::tab;
 use crate::teach::{Change, How};
 
+const CLOSED: &str = "The tab closed";
 const REPORT_DIR: &str = "reports";
 
 const SYSTEM: &str = "You operate one tab of the 9Flow browser for a person who is watching. \
@@ -168,7 +169,7 @@ pub struct Job {
     /// For a `Part`: the number of its first step, and the steps finished so far.
     pub first: usize,
     pub parts: Arc<Mutex<Vec<Part>>>,
-    /// The person said no to an action, or one with consequences was left open. Kept apart from what the model says
+    /// The person said no to an action or closed the tab, or an action with consequences was left open. Kept apart from what the model says
     /// about it, because it decides whether the flow may go on.
     pub halted: Arc<AtomicBool>,
 }
@@ -558,8 +559,8 @@ pub async fn act(job: &Job, action: Action, proxy: &EventLoopProxy<AppEvent>) ->
     let (reply, answer) = oneshot::channel();
     let sent = proxy.send_event(AppEvent::Agent(job.tab, job.run, Msg::Act { action, reply }));
     sent.map_err(|_| "The window closed")?;
-    let answer = answer.await.unwrap_or_else(|_| Err("The tab closed".into()));
-    if answer.as_ref().is_err_and(|e| [tab::REFUSED, tab::READ_ONLY, tab::UNSURE].contains(&e.as_str())) {
+    let answer = answer.await.unwrap_or_else(|_| Err(CLOSED.into()));
+    if answer.as_ref().is_err_and(|e| [tab::REFUSED, tab::UNSURE, CLOSED].contains(&e.as_str())) {
         job.halted.store(true, Ordering::Relaxed);
     }
     answer
