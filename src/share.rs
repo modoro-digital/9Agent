@@ -236,6 +236,8 @@ fn clean(mut flow: Flow) -> Flow {
     }
     (flow.path, flow.maker, flow.changed) = (None, None, None);
     (flow.approvals, flow.values) = Default::default();
+    // Whether pictures of their pages are kept is up to each person.
+    flow.pictures = false;
     flow.steps.iter_mut().for_each(|s| s.place = None);
     flow
 }
@@ -368,11 +370,12 @@ prompt = "Send the report"
     fn nothing_personal_goes_along_and_nothing_is_hidden() {
         let mut flow = flow::parse(&TEXT.replace("name = \"Bars\"", "# my secret note\nname = \"Bars\"")).unwrap();
         flow.approvals.never_ask = true;
+        flow.pictures = true;
         flow.steps[2].place =
             Some(crate::sends::Place::Webhook { url: "https://hooks.slack.com/secret".parse().unwrap() });
         flow.path = Some("/Users/me/flow.toml".into());
         let text = export(&flow).unwrap();
-        for word in ["secret", "never_ask", "/Users"] {
+        for word in ["secret", "never_ask", "/Users", "pictures"] {
             assert!(!text.contains(word), "{word} in {text}");
         }
         let s = summary(&flow::parse(&text).unwrap());

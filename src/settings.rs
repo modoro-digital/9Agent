@@ -24,6 +24,8 @@ pub struct Settings {
     pub agents_always: bool,
     /// They may also put a flow they have tested on a schedule.
     pub agents_schedule: bool,
+    /// Pages do not load known ads and trackers. See `blocklist.rs`.
+    pub block_ads: bool,
     /// Seconds between two pages agents open on one site. `None` for the usual one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_gap: Option<u32>,

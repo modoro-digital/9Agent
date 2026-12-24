@@ -28,6 +28,7 @@ pub struct Proof {
 impl Proof {
     pub fn new(flow: &str) -> Result<Self, String> {
         let began = chrono::Local::now();
+        crate::profile::private_dir(Path::new(DIR))?;
         let dir = Path::new(DIR).join(format!("{}-{}", crate::flow::slug(flow), began.format("%Y%m%d-%H%M%S-%3f")));
         std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make a folder for the pictures: {e}"))?;
         let began = began.format("%-d %B %Y, %H:%M").to_string();

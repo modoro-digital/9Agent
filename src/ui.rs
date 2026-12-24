@@ -615,6 +615,7 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
         });
         let mut let_sleep = shell.settings.let_sleep;
         let mut page_gap = shell.settings.page_gap;
+        let mut block_ads = shell.settings.block_ads;
         let (mut agents_always, mut agents_schedule) = (shell.settings.agents_always, shell.settings.agents_schedule);
         #[cfg(target_os = "macos")]
         ui.collapsing("Settings", |ui| {
@@ -631,6 +632,9 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             let about = "Only while one runs. Closing the lid still puts a laptop to sleep.";
             ui.checkbox(&mut awake, "Keep the computer awake while a flow runs").on_hover_text(about);
             let_sleep = !awake;
+            let about = "Pages load faster. Uses the lists of easylist.to, which 9Flow gets from there every four days. Turn it \
+                         off if a site does not work.";
+            ui.checkbox(&mut block_ads, "Block ads and trackers").on_hover_text(about);
             let mut gap = shell.settings.page_gap();
             let about = "Counted for each site, over all tabs. More is kinder to the site, and it is less likely to turn you away.";
             ui.horizontal(|ui| {
@@ -649,6 +653,7 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             agents_always,
             agents_schedule,
             page_gap,
+            block_ads,
         };
         if chosen != shell.settings {
             shell.cmds.push(Cmd::SaveSettingsOfApp(chosen));

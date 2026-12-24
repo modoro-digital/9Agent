@@ -32,6 +32,7 @@ use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
 use crate::approvals;
 #[cfg(target_os = "macos")]
 use crate::background::Background;
+use crate::blocklist::{self, Blocklist};
 use crate::branch;
 use crate::changes;
 use crate::composio;
@@ -64,6 +65,7 @@ const NO_TAB: &str = "You have no tab with that number. It may have been closed.
 const SCHEDULE: &str = "schedule";
 /// And under which those the person started are.
 const YOU: &str = "you";
+const LIST_CHECK: Duration = Duration::from_secs(3600);
 const DUE_CHECK: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -77,6 +79,7 @@ struct Inbox {
     /// Tabs worked by agents, with the limits of each.
     agents: RefCell<HashMap<WebViewId, limits::Shared>>,
     opened: guard::Opened,
+    blocklist: Blocklist,
 }
 
 impl WebViewDelegate for Inbox {
@@ -114,6 +117,10 @@ impl WebViewDelegate for Inbox {
             None if from_private() => (false, true),
             None => (!page && !Limits::default().may_load(&url), false),
         };
+        if !page && !refused && self.blocklist.blocks(&url, from.as_ref().or(webview.url().as_ref())) {
+            // Empty and not an error, so that the page does not try again.
+            return load.intercept(WebResourceResponse::new(url)).finish();
+        }
         if !refused {
             if may_be_private {
                 self.opened.add_new(&url);
@@ -146,6 +153,7 @@ struct Browser {
     /// Runs started so far.
     runs: u64,
     pace: Rc<Pace>,
+    list_check: Instant,
     page_size: PhysicalSize<u32>,
     /// The active page, in points; `None` while the grid shows.
     page: Option<egui::Rect>,
@@ -259,6 +267,14 @@ impl ApplicationHandler<AppEvent> for App {
                 b.command(Cmd::SaveSettingsOfApp(settings), &self.runtime, &self.proxy);
             }
             AppEvent::FlowsChanged => b.reload(),
+            AppEvent::Blocklist(Ok(hosts)) => b.inbox.blocklist.set(hosts),
+            // An old list still does its work, and the next try comes by itself.
+            AppEvent::Blocklist(Err(e)) => {
+                eprintln!("no new list of ads and trackers: {e}");
+                if b.inbox.blocklist.is_empty() {
+                    b.shell.notice = Some(format!("Ads are not blocked yet: {e}. 9Flow tries again in an hour."));
+                }
+            }
             AppEvent::ListTabs(reply) => {
                 let tabs = b.tabs.iter().filter_map(|t| {
                     let agent = t.agent.as_ref().filter(|a| a.task.is_none())?;
@@ -549,6 +565,7 @@ impl Browser {
             next_id: 1,
             runs: 0,
             pace,
+            list_check: Instant::now(),
             due_check: Instant::now(),
             lessons: Default::default(),
             hidden_since: hidden.then(Instant::now),
@@ -1022,12 +1039,34 @@ impl Browser {
         self.shell.runs.push(run);
     }
 
+    /// Reads the list of ads and trackers, and gets a new one when it is time.
+    fn block_ads(&mut self, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        let (list, on) = (&self.inbox.blocklist, self.shell.settings.block_ads);
+        let was_on = list.on.replace(on);
+        let turned_on = on && !was_on;
+        if !on || !turned_on && Instant::now() < self.list_check {
+            return;
+        }
+        self.list_check = Instant::now() + LIST_CHECK;
+        let (hosts, old) = blocklist::load(Path::new(""));
+        if turned_on {
+            list.set(hosts);
+        }
+        if old {
+            let proxy = proxy.clone();
+            runtime.spawn(async move {
+                let _ = proxy.send_event(AppEvent::Blocklist(blocklist::fetch(Path::new("")).await));
+            });
+        }
+    }
+
     /// Starts the flows whose time has come.
     fn run_due(&mut self, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
         if Instant::now() < self.due_check {
             return;
         }
         self.due_check = Instant::now() + DUE_CHECK;
+        self.block_ads(runtime, proxy);
         let now = Local::now();
         let due: Vec<_> = self.shell.schedules.iter().filter(|(_, s)| s.due(now)).map(|(p, _)| p.clone()).collect();
         for path in due {

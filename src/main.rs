@@ -26,6 +26,7 @@ mod approvals;
 #[cfg(target_os = "macos")]
 mod background;
 mod beside;
+mod blocklist;
 mod branch;
 mod changes;
 mod chat;
@@ -109,6 +110,8 @@ pub enum AppEvent {
     Ask(mcp::Question),
     /// The person lets every agent in from now on.
     AgentsAlways,
+    /// The new list of ads and trackers, or why there is none.
+    Blocklist(Result<std::collections::HashSet<String>, String>),
     /// Files beside or among the flows were written.
     FlowsChanged,
     CloseTab {
