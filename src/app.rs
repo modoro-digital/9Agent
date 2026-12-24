@@ -39,6 +39,7 @@ use crate::flow::{self, Flow};
 use crate::guard;
 use crate::history;
 use crate::limits::{self, Limits};
+use crate::pace::Pace;
 use crate::profile::{self, Profile};
 use crate::replay;
 use crate::schedule;
@@ -47,7 +48,7 @@ use crate::sends;
 use crate::settings::{self, Settings};
 use crate::share;
 use crate::share_ui;
-use crate::tab::{AgentInfo, State, Tab, press_key};
+use crate::tab::{self, AgentInfo, State, Tab, press_key};
 use crate::teach::{self, Lesson, Teach};
 use crate::ui::{self, Cmd, Shell};
 use crate::{AppEvent, Start, Waker};
@@ -142,6 +143,7 @@ struct Browser {
     next_id: u64,
     /// Runs started so far.
     runs: u64,
+    pace: Rc<Pace>,
     page_size: PhysicalSize<u32>,
     /// The active page, in points; `None` while the grid shows.
     page: Option<egui::Rect>,
@@ -340,7 +342,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             b.window.request_user_attention(Some(UserAttentionType::Critical));
             if !b.window.has_focus() {
-                notify("A flow is waiting for you in 9Flow.");
+                notify(&b.needs_you());
             }
         }
         b.window.request_redraw();
@@ -526,6 +528,8 @@ impl Browser {
             cmds: vec![],
         };
         let shots = std::env::var("NINEFLOW_SHOTS").ok().map(|dir| Shots { dir, count: 0, next: Instant::now() });
+        let pace = Rc::new(Pace::default());
+        pace.gap.set(Duration::from_secs(shell.settings.page_gap().into()));
         Self {
             tabs: vec![],
             egui,
@@ -535,6 +539,7 @@ impl Browser {
             shell,
             next_id: 1,
             runs: 0,
+            pace,
             due_check: Instant::now(),
             lessons: Default::default(),
             hidden_since: hidden.then(Instant::now),
@@ -599,7 +604,7 @@ impl Browser {
         webview.show();
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab::new(id, webview, ctx));
+        self.tabs.push(Tab::new(id, webview, ctx, self.pace.clone()));
         self.select(id);
         id
     }
@@ -737,6 +742,20 @@ impl Browser {
         self.select(front);
         self.shell.grid = grid || front == whole;
         Ok((id, run))
+    }
+
+    /// Never the page's or the model's words, which could pass for 9Flow's own.
+    fn needs_you(&self) -> String {
+        let waits = |t: &&Tab| t.waits_for_person();
+        let agent = self.tabs.iter().rev().find(waits).and_then(|t| t.agent.as_ref());
+        let name = agent.map(|a| &a.flow_name).filter(|n| !n.is_empty()).map_or("An agent", |n| n);
+        match agent.map(|a| &a.state) {
+            Some(State::NeedsPerson(why)) if why == tab::CAPTCHA => {
+                format!("{name} stopped at a CAPTCHA. Complete it in 9Flow and it goes on.")
+            }
+            Some(State::Approval(_)) => format!("{name} asks for your OK in 9Flow."),
+            _ => format!("{name} is waiting for you in 9Flow."),
+        }
     }
 
     /// Stops the tabs of a parallel part whose flow has ended.
@@ -1061,11 +1080,18 @@ impl Browser {
     }
 
     fn open_agent_tab(&mut self, name: String, url: Url, limits: limits::Shared) -> u64 {
-        let id = self.open_tab(url);
+        let at = self.pace.book(&url, Instant::now());
+        let later = at > Instant::now();
+        let blank = || Url::parse("about:blank").expect("fixed address");
+        let id = self.open_tab(if later { blank() } else { url.clone() });
+        let inbox = self.inbox.clone();
         if let Some(tab) = self.tab(id) {
             let webview = tab.webview.id();
             tab.agent = Some(AgentInfo::new(name, 0, limits.clone()));
-            self.inbox.agents.borrow_mut().insert(webview, limits);
+            inbox.agents.borrow_mut().insert(webview, limits);
+            if later {
+                tab.visit_at(url, at);
+            }
         }
         id
     }
@@ -1383,6 +1409,7 @@ impl Browser {
             Cmd::SaveSettingsOfApp(settings) => {
                 let saved = settings::save(Path::new(""), &settings);
                 self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
+                self.pace.gap.set(Duration::from_secs(settings.page_gap().into()));
                 self.shell.settings = settings;
             }
             Cmd::SaveApprovals(path, approvals) => {

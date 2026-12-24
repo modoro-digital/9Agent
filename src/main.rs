@@ -49,6 +49,7 @@ mod limits;
 mod login;
 mod mcp;
 mod motion;
+mod pace;
 mod profile;
 mod replay;
 mod schedule;

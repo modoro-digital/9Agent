@@ -15,6 +15,7 @@ use servo::{
 };
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
+use url::Url;
 use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
@@ -23,6 +24,7 @@ use crate::approvals;
 use crate::flow::ScriptStep;
 use crate::limits::{self, Access};
 use crate::motion::Motion;
+use crate::pace::{Pace, WAITS};
 
 const PAGE_JS: &str = include_str!("page.js");
 const LISTS_JS: &str = include_str!("lists.js");
@@ -137,6 +139,9 @@ impl AgentInfo {
     }
 }
 
+pub const CAPTCHA: &str = "This page shows a CAPTCHA. Complete it, then press Continue.";
+const TOO_MANY: &str = "The site says there were too many requests. Try again later, or less often.";
+
 enum Phase {
     Locate,
     Select,
@@ -178,6 +183,8 @@ struct Job {
     moves: u8,
     /// Set once a step with consequences has been carried out.
     pressed: Option<approvals::Step>,
+    /// How often the site said there were too many requests.
+    turned_away: usize,
 }
 
 pub struct Tab {
@@ -199,10 +206,13 @@ pub struct Tab {
     script_no: u64,
     /// The next unused element number. Kept here because a page forgets it when the tab moves on.
     next_ref: u64,
+    pace: Rc<Pace>,
+    /// A page to open, and when it is this tab's turn. See `Pace`.
+    due: Option<(Url, Instant)>,
 }
 
 impl Tab {
-    pub fn new(id: u64, webview: WebView, ctx: Rc<OffscreenRenderingContext>) -> Self {
+    pub fn new(id: u64, webview: WebView, ctx: Rc<OffscreenRenderingContext>, pace: Rc<Pace>) -> Self {
         let cursor = DevicePoint::new(80., 80.);
         let motion = Motion::default();
         Self {
@@ -220,6 +230,8 @@ impl Tab {
             job: None,
             script_no: 0,
             next_ref: 1,
+            pace,
+            due: None,
         }
     }
 
@@ -232,7 +244,8 @@ impl Tab {
     }
 
     pub fn animating(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| !matches!(j.phase, Phase::Hold))
+        self.due.is_some()
+            || self.job.as_ref().is_some_and(|j| !matches!(j.phase, Phase::Hold))
             || self.clicked.is_some_and(|t| t.elapsed() < Duration::from_millis(600))
     }
 
@@ -288,7 +301,7 @@ impl Tab {
             Action::Take(_) | Action::Learn(_) => Phase::List,
             Action::Click(_) | Action::Type { .. } => Phase::Locate,
             Action::Navigate(url) => {
-                self.webview.load(url.clone());
+                self.visit(url.clone());
                 Phase::Settle { since: now }
             }
             Action::Scroll { down } => {
@@ -311,10 +324,43 @@ impl Tab {
             (_, Action::Learn(_)) => Some("learn"),
             _ => None,
         };
-        self.job =
-            Some(Job { action, reply, phase, asked: now, allowed: None, arrived: None, moves: 0, pressed: None });
+        self.job = Some(Job {
+            action,
+            reply,
+            phase,
+            asked: now,
+            allowed: None,
+            arrived: None,
+            moves: 0,
+            pressed: None,
+            turned_away: 0,
+        });
         if let Some(op) = first {
             self.ask_page(op, proxy);
+        }
+    }
+
+    /// Opens a page as soon as it is this tab's turn at that site.
+    fn visit(&mut self, url: Url) {
+        let at = self.pace.book(&url, Instant::now());
+        self.visit_at(url, at);
+    }
+
+    pub fn visit_at(&mut self, url: Url, at: Instant) {
+        self.due = Some((url, at));
+        self.open_due();
+    }
+
+    fn open_due(&mut self) {
+        // A new tab forgets what it is told to open before its first page is there.
+        if self.webview.load_status() != LoadStatus::Complete && self.webview.url().is_none() {
+            return;
+        }
+        if let Some((url, _)) = self.due.take_if(|(_, at)| *at <= Instant::now()) {
+            self.webview.load(url);
+            if let Some(Job { phase: Phase::Settle { since }, .. }) = &mut self.job {
+                *since = Instant::now();
+            }
         }
     }
 
@@ -358,6 +404,7 @@ impl Tab {
 
     pub fn stop(&mut self, state: State) {
         self.job = None;
+        self.due = None;
         if let Some(agent) = &mut self.agent {
             // The work of a whole flow does not end with one of its tabs.
             if let Some(task) = agent.task.as_ref().filter(|_| agent.lane_of.is_none()) {
@@ -371,8 +418,10 @@ impl Tab {
     pub fn tick(&mut self, proxy: &EventLoopProxy<AppEvent>) {
         self.drop_unwanted();
         let now = Instant::now();
+        self.open_due();
         let Some(job) = &mut self.job else { return };
         match &mut job.phase {
+            Phase::Settle { .. } if self.due.is_some() => {}
             Phase::Hold => {}
             Phase::Locate | Phase::Select | Phase::Snapshot | Phase::List => {
                 if now - job.asked > SCRIPT_MAX {
@@ -488,12 +537,12 @@ impl Tab {
                 let part = if matches!(job.action, Action::Learn(_)) { "rule" } else { "rows" };
                 self.finish(Ok(page[part].to_string()));
             }
+            // Not after a step with consequences: opening the page again could repeat or lose it.
+            Phase::Snapshot if page["turned_away"] == true && job.pressed.is_none() => self.turned_away(),
             Phase::Snapshot if page["captcha"] == true => {
                 job.phase = Phase::Hold;
                 self.log("Stopped at a CAPTCHA".into());
-                self.set_state(State::NeedsPerson(
-                    "This page shows a CAPTCHA. Complete it, then press Continue.".into(),
-                ));
+                self.set_state(State::NeedsPerson(CAPTCHA.into()));
             }
             Phase::Snapshot => {
                 self.saw(&page);
@@ -501,6 +550,20 @@ impl Tab {
             }
             _ => {}
         }
+    }
+
+    /// The site says there were too many requests. Every tab stays away for a while, then this one tries again.
+    fn turned_away(&mut self) {
+        let (Some(job), Some(url)) = (&mut self.job, self.webview.url()) else { return };
+        let Some(wait) = WAITS.get(job.turned_away) else {
+            return self.finish(Err(TOO_MANY.into()));
+        };
+        job.turned_away += 1;
+        let now = Instant::now();
+        job.phase = Phase::Settle { since: now };
+        self.pace.hold(&url, now + *wait);
+        self.log(format!("The site asks to slow down. Tries again in {} s", wait.as_secs()));
+        self.visit(url);
     }
 
     fn located(&mut self, page: &Value) {

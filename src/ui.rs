@@ -599,6 +599,7 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             }
         });
         let mut let_sleep = shell.settings.let_sleep;
+        let mut page_gap = shell.settings.page_gap;
         let (mut agents_always, mut agents_schedule) = (shell.settings.agents_always, shell.settings.agents_schedule);
         #[cfg(target_os = "macos")]
         ui.collapsing("Settings", |ui| {
@@ -615,6 +616,15 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             let about = "Only while one runs. Closing the lid still puts a laptop to sleep.";
             ui.checkbox(&mut awake, "Keep the computer awake while a flow runs").on_hover_text(about);
             let_sleep = !awake;
+            let mut gap = shell.settings.page_gap();
+            let about = "Counted for each site, over all tabs. More is kinder to the site, and it is less likely to turn you away.";
+            ui.horizontal(|ui| {
+                let field = egui::DragValue::new(&mut gap).range(0..=60).suffix(" s");
+                if ui.add(field).on_hover_text(about).changed() {
+                    page_gap = Some(gap);
+                }
+                ui.label("between pages of one site");
+            });
         });
         let chosen = Settings {
             provider: Some(shell.provider),
@@ -623,6 +633,7 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             let_sleep,
             agents_always,
             agents_schedule,
+            page_gap,
         };
         if chosen != shell.settings {
             shell.cmds.push(Cmd::SaveSettingsOfApp(chosen));

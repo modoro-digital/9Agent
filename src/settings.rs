@@ -24,6 +24,15 @@ pub struct Settings {
     pub agents_always: bool,
     /// They may also put a flow they have tested on a schedule.
     pub agents_schedule: bool,
+    /// Seconds between two pages agents open on one site. `None` for the usual one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_gap: Option<u32>,
+}
+
+impl Settings {
+    pub fn page_gap(&self) -> u32 {
+        self.page_gap.unwrap_or(1)
+    }
 }
 
 pub fn load(home: &Path) -> Result<Settings, String> {

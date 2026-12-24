@@ -51,8 +51,11 @@
     const captcha = location.pathname.startsWith("/sorry/") || text.length < 1500 &&
       [...document.querySelectorAll("iframe[src*='recaptcha/api2/anchor'],iframe[src*='hcaptcha.com'],iframe[src*='challenges.cloudflare.com']")]
         .some((f) => { const r = f.getBoundingClientRect(); return r.width > 200 && r.height > 50; });
+    // Short pages only, by their first words: an article about it is not one.
+    const turned_away = text.length < 1500 &&
+      /too many requests|rate limit exceeded|(error|status|http)[ :]*429\b/i.test(document.title + "\n" + text.slice(0, 300));
     return JSON.stringify({
-      url: location.href, title: document.title, captcha, items: lines, more, next,
+      url: location.href, title: document.title, captcha, turned_away, items: lines, more, next,
       text: text.slice(offset, offset + TEXT_MAX), offset, total: text.length,
     });
   }
