@@ -38,7 +38,7 @@ pub fn mentions(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(&format!(" {w} ")))
 }
 
-/// Set by the person, per flow or for all agents outside 9Agent.
+/// Set by the person, per flow or for all agents outside 9Flow.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Permissions {

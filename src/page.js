@@ -1,7 +1,7 @@
 // Runs inside the page. Returns JSON text; Rust never evaluates anything the page sends back.
 (op, id, offset, first) => {
   const TEXT_MAX = 8000, ITEMS_MAX = 120;
-  const store = window.__nineagent ||= { seen: new Map(), ids: new WeakMap() };
+  const store = window.__nineflow ||= { seen: new Map(), ids: new WeakMap() };
   const clean = (s, n) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
   const secret = (e) => e.type === "password" || /cc-|one-time-code/.test(e.autocomplete || "");
   // What a field holds is never shown: it may be a password the browser or the person filled in.
@@ -45,7 +45,7 @@
     }
     store.next = next;
     const text = (document.body ? document.body.innerText : "").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n");
-    // Detected so the agent can stop for a person. 9Agent never tries to solve or avoid one.
+    // Detected so the agent can stop for a person. 9Flow never tries to solve or avoid one.
     // On a page with real content it only guards a form (or is a site-wide badge), so reading can go on.
     const captcha = location.pathname.startsWith("/sorry/") || text.length < 1500 &&
       [...document.querySelectorAll("iframe[src*='recaptcha/api2/anchor'],iframe[src*='hcaptcha.com'],iframe[src*='challenges.cloudflare.com']")]

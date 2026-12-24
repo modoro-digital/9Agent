@@ -165,7 +165,7 @@ impl Run<'_> {
                     Ok(_) if got.once => {
                         return Err(Lost::Stop(format!(
                             "\"{}\" was carried out, but the page that followed is not the one expected. Look at the tab to \
-                         see whether it worked. 9Agent does not do it again.",
+                         see whether it worked. 9Flow does not do it again.",
                             got.label.unwrap_or_default()
                         )));
                     }

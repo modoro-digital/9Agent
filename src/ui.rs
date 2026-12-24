@@ -315,7 +315,7 @@ fn permissions(ui: &mut Ui, path: &std::path::Path, permissions: &mut Permission
 
 fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.label(RichText::new("9Agent").size(20.).strong().color(VIOLET));
+        ui.label(RichText::new("9Flow").size(20.).strong().color(VIOLET));
         if let Some(notice) = &shell.notice {
             ui.colored_label(BAD, notice);
         }

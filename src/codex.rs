@@ -1,6 +1,6 @@
 //! Runs an agent on GPT through the person's own Codex CLI and ChatGPT sign-in, so no API key is needed.
 //!
-//! Codex keeps the conversation; 9Agent gives it one tab. Codex starts `9agent bridge SOCKET` as an MCP server,
+//! Codex keeps the conversation; 9Flow gives it one tab. Codex starts `9flow bridge SOCKET` as an MCP server,
 //! which only passes bytes to this process, where `TabServer` answers for that tab alone.
 //!
 //! Left out on purpose: reading Codex's sign-in files. Only the official CLI touches them.
@@ -123,7 +123,7 @@ impl PrivateDir {
         use std::os::unix::fs::DirBuilderExt;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("9agent-{}-{n}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("9flow-{}-{n}", std::process::id()));
         // Fails if it exists, so nobody can prepare a folder for us.
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self(path))
@@ -266,7 +266,7 @@ fn command(dir: &Path, socket: &Path, model: &str) -> Result<tokio::process::Com
     set(format!("mcp_servers.tab.command={}", text(&exe)));
     set(format!("mcp_servers.tab.args=[\"bridge\",{}]", text(socket)));
     set("mcp_servers.tab.required=true".into());
-    // 9Agent asks the person itself, in its window, and they may take a while.
+    // 9Flow asks the person itself, in its window, and they may take a while.
     set("mcp_servers.tab.default_tools_approval_mode=\"approve\"".into());
     set("mcp_servers.tab.tool_timeout_sec=3600".into());
     if !model.is_empty() {
@@ -277,7 +277,7 @@ fn command(dir: &Path, socket: &Path, model: &str) -> Result<tokio::process::Com
     Ok(codex)
 }
 
-/// `9agent bridge SOCKET`: joins stdin and stdout to the window's socket.
+/// `9flow bridge SOCKET`: joins stdin and stdout to the window's socket.
 pub fn bridge(socket: &str) -> std::io::Result<()> {
     let stream = std::os::unix::net::UnixStream::connect(socket)?;
     let (mut from, mut to) = (stream.try_clone()?, stream);

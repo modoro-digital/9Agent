@@ -1,12 +1,12 @@
-# 9Agent
+# 9Flow
 
-A free, open-source AI browser for macOS and Windows, written in Rust and built for the community. Describe a goal in plain language; 9Agent plans the steps, works across websites and apps, and returns the result.
+A free, open-source AI browser for macOS and Windows, written in Rust and built for the community. Describe a goal in plain language; 9Flow plans the steps, works across websites and apps, and returns the result.
 
 > **Status:** early prototype, macOS only so far, built from source. See [Try the prototype](#try-the-prototype) for what exists; the planned features below are design goals.
 
 ## Try the prototype
 
-9Agent is its own browser on [Servo](https://servo.org), a web engine written mainly in Rust. It does not use Chromium. Servo is still young, so some websites look wrong or do not work.
+9Flow is its own browser on [Servo](https://servo.org), a web engine written mainly in Rust. It does not use Chromium. Servo is still young, so some websites look wrong or do not work.
 
 You need [Rust](https://www.rust-lang.org/tools/install), Xcode and CMake. The first build compiles the whole engine and takes a while.
 
@@ -29,15 +29,15 @@ cargo run                            # the browser; run flows from the panel on 
 
 ## Use it from another agent (MCP)
 
-9Agent works on its own, and it is also an [MCP](https://modelcontextprotocol.io) server. Another agent can then open tabs, click, type and run your saved flows, while you watch each step in the window. Build it first with `cargo build`, then run one of these in the project folder:
+9Flow works on its own, and it is also an [MCP](https://modelcontextprotocol.io) server. Another agent can then open tabs, click, type and run your saved flows, while you watch each step in the window. Build it first with `cargo build`, then run one of these in the project folder:
 
 ```bash
-claude mcp add 9agent -- "$PWD/target/debug/9agent" mcp --home "$PWD"
-codex mcp add 9agent -- "$PWD/target/debug/9agent" mcp --home "$PWD"
+claude mcp add 9flow -- "$PWD/target/debug/9flow" mcp --home "$PWD"
+codex mcp add 9flow -- "$PWD/target/debug/9flow" mcp --home "$PWD"
 ```
 
 - The window opens when the other agent opens its first tab, and closes when that agent disconnects. It is a separate window: it does not share sign-ins with one you opened yourself.
-- The same rules apply as for 9Agent's own agents. Questions such as "Click Buy now?" appear in the 9Agent window, and only you can answer them there.
+- The same rules apply as for 9Flow's own agents. Questions such as "Click Buy now?" appear in the 9Flow window, and only you can answer them there.
 - Some clients give up on a step after a minute, before you may have answered. In Codex, raise `tool_timeout_sec` for this server. A step the client gave up on is dropped, even if you allow it later.
 - Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`. `--site example.com` limits it to that site, and `--read-only` makes it refuse steps such as buy or send.
 - `--home` is the folder with `flows/` and `reports/`.
@@ -50,10 +50,10 @@ codex mcp add 9agent -- "$PWD/target/debug/9agent" mcp --home "$PWD"
 
 ## Working with other agents
 
-9Agent is meant to be an open tool in a wider agent ecosystem, not only a standalone browser. There are two modes; the second is still planned:
+9Flow is meant to be an open tool in a wider agent ecosystem, not only a standalone browser. There are two modes; the second is still planned:
 
-- **Controlled by other agents:** an external agent uses 9Agent as its browser, sending it goals or individual actions and receiving the results.
-- **Running other agents inside 9Agent:** users connect the agents they already use and run them directly in the browser.
+- **Controlled by other agents:** an external agent uses 9Flow as its browser, sending it goals or individual actions and receiving the results.
+- **Running other agents inside 9Flow:** users connect the agents they already use and run them directly in the browser.
 
 The first mode works today over MCP. In both modes, the user should decide which agents get access, which sites and accounts they can use, and which actions need approval.
 
@@ -74,11 +74,11 @@ When collecting data about people or companies, follow each site's terms and the
 
 ## Community
 
-9Agent is a community project, not a commercial product. Ideas, bug reports, and contributions are welcome through [GitHub Issues](https://github.com/modoro-digital/9Agent/issues) and pull requests.
+9Flow is a community project, not a commercial product. Ideas, bug reports, and contributions are welcome through [GitHub Issues](https://github.com/modoro-digital/9Flow/issues) and pull requests.
 
 ## Development
 
-9Agent uses [Rust](https://www.rust-lang.org/tools/install) and Cargo. Run `cargo test` and `cargo clippy` before sending a change.
+9Flow uses [Rust](https://www.rust-lang.org/tools/install) and Cargo. Run `cargo test` and `cargo clippy` before sending a change.
 
 ## License
 

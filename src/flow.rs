@@ -152,7 +152,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         (false, Some(_)) => return Err("a flow has either [[step]] or [[agent]], not both".into()),
         (true, Some(Step { kind: Kind::Open, url: Some(start), .. })) => {
             let steps = flow.steps.iter().skip(1).map(|s| format!("{}: {}", s.name, s.instructions())).collect();
-            flow.agents = vec![AgentSpec { name: "9Agent".into(), start: start.clone(), steps, script: vec![] }];
+            flow.agents = vec![AgentSpec { name: "9Flow".into(), start: start.clone(), steps, script: vec![] }];
         }
         (true, Some(_)) => return Err("the first step must be do = \"open\", with a url".into()),
         (false, None) => {}

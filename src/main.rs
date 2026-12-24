@@ -1,4 +1,4 @@
-//! 9Agent: a browser whose tabs can be worked by AI agents you can watch.
+//! 9Flow: a browser whose tabs can be worked by AI agents you can watch.
 //!
 //! main.rs   start-up          app.rs   window, tabs, input
 //! tab.rs    one page + one agent's cursor and current action
@@ -10,7 +10,7 @@
 //! motion.rs how the cursor moves and types
 //! approvals.rs steps the person allowed ahead
 //! limits.rs what an agent may reach and do   guard.rs checks every connection
-//! mcp.rs    lets agents outside 9Agent work its tabs
+//! mcp.rs    lets agents outside 9Flow work its tabs
 //!
 //! Left out on purpose, for now: schedules, bookmarks, history, downloads, extensions.
 
@@ -45,7 +45,7 @@ pub enum AppEvent {
     Script(u64, u64, Result<String, String>),
     /// Tab, run, message. Late messages of a run that has ended are dropped.
     Agent(u64, u64, agent::Msg),
-    // From an agent outside 9Agent, over MCP.
+    // From an agent outside 9Flow, over MCP.
     OpenTab {
         name: String,
         url: Url,
@@ -90,7 +90,7 @@ pub fn web_url(text: &str) -> Result<Url, String> {
     }
 }
 
-const USAGE: &str = "usage: 9agent [--run FLOW.toml]\n       9agent mcp [--allow http://localhost:3000]... [--site example.com]... [--read-only]\n       both: [--home FOLDER] with flows/ and reports/";
+const USAGE: &str = "usage: 9flow [--run FLOW.toml]\n       9flow mcp [--allow http://localhost:3000]... [--site example.com]... [--read-only]\n       both: [--home FOLDER] with flows/ and reports/";
 
 /// What the window opens with.
 pub enum Start {

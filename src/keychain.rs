@@ -4,7 +4,7 @@
 
 use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
 
-const SERVICE: &str = "9Agent";
+const SERVICE: &str = "9Flow";
 const ACCOUNT: &str = "Claude API key";
 /// errSecItemNotFound
 const NOT_FOUND: i32 = -25300;
@@ -13,7 +13,7 @@ pub fn save(key: &str) -> Result<(), String> {
     save_as(ACCOUNT, key)
 }
 
-/// `None` if nothing was saved. macOS may ask the person first, for example after 9Agent was rebuilt.
+/// `None` if nothing was saved. macOS may ask the person first, for example after 9Flow was rebuilt.
 pub fn load() -> Result<Option<String>, String> {
     load_as(ACCOUNT)
 }

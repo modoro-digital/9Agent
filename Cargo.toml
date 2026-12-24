@@ -1,15 +1,15 @@
 [package]
-name = "nineagent"
+name = "nineflow"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 description = "An AI browser on the Servo engine, with visible agents working in parallel tabs"
-repository = "https://github.com/modoro-digital/9Agent"
+repository = "https://github.com/modoro-digital/9Flow"
 publish = false
 
 [[bin]]
-name = "9agent"
+name = "9flow"
 path = "src/main.rs"
 
 [dependencies]
@@ -20,7 +20,7 @@ euclid = "0.22"
 url = "2.5"
 # Servo needs a process-wide TLS provider installed by its embedder.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
-# Test screenshots of the window (NINEAGENT_SHOTS).
+# Test screenshots of the window (NINEFLOW_SHOTS).
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Browser UI around the page; same versions Servo's own shell uses.
 egui = "0.34.3"

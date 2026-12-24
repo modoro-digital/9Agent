@@ -1,6 +1,6 @@
-//! The chat with 9Agent: a window over the page that folds into a round bubble at the left or right edge.
+//! The chat with 9Flow: a window over the page that folds into a round bubble at the left or right edge.
 //!
-//! Drawn by 9Agent itself, never inside the page, so a website cannot read it, cover it or press its buttons.
+//! Drawn by 9Flow itself, never inside the page, so a website cannot read it, cover it or press its buttons.
 
 use std::path::PathBuf;
 
@@ -114,7 +114,7 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
             if waits {
                 p.circle(rect.right_top() + Vec2::new(-9., 9.), 8., WARN, Stroke::new(3.0_f32, Color32::WHITE));
             }
-            response.on_hover_text("Chat with 9Agent. Drag to move.")
+            response.on_hover_text("Chat with 9Flow. Drag to move.")
         })
         .inner;
     chat.covers.push(rect);
@@ -190,7 +190,7 @@ fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
 
 fn head(ui: &mut Ui, shell: &mut Shell) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("9Agent").size(17.).strong());
+        ui.label(RichText::new("9Flow").size(17.).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button("Hide").on_hover_text("Fold into a bubble").clicked() {
                 shell.chat.open = false;

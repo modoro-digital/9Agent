@@ -96,7 +96,7 @@ impl WebViewDelegate for Inbox {
         } else {
             eprintln!("blocked a page from loading {url}");
             let mut answer = load.intercept(WebResourceResponse::new(url));
-            answer.send_body_data(b"<p>9Agent blocked this address: a page or an agent may not open it.".to_vec());
+            answer.send_body_data(b"<p>9Flow blocked this address: a page or an agent may not open it.".to_vec());
             answer.finish();
         }
     }
@@ -335,7 +335,7 @@ impl Browser {
     fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, runtime: &Handle) -> Self {
         let window = event_loop
             .create_window(
-                Window::default_attributes().with_title("9Agent").with_inner_size(LogicalSize::new(1440., 900.)),
+                Window::default_attributes().with_title("9Flow").with_inner_size(LogicalSize::new(1440., 900.)),
             )
             .expect("could not open a window");
         window.set_ime_allowed(true);
@@ -355,7 +355,7 @@ impl Browser {
         // A proxy from the environment may be the only way out, for example at work. It stays in charge then.
         let own_proxy = [&preferences.network_http_proxy_uri, &preferences.network_https_proxy_uri];
         let notice = if own_proxy.iter().any(|p| !p.is_empty()) {
-            Some("You use a network proxy, so 9Agent cannot check where redirects and site names lead.".into())
+            Some("You use a network proxy, so 9Flow cannot check where redirects and site names lead.".into())
         } else {
             let address = guard::start(runtime, inbox.opened.clone()).expect("could not start the network guard");
             preferences.network_http_proxy_uri = address.clone();
@@ -388,7 +388,7 @@ impl Browser {
             chat: Default::default(),
             cmds: vec![],
         };
-        let shots = std::env::var("NINEAGENT_SHOTS").ok().map(|dir| Shots { dir, count: 0, next: Instant::now() });
+        let shots = std::env::var("NINEFLOW_SHOTS").ok().map(|dir| Shots { dir, count: 0, next: Instant::now() });
         Self {
             tabs: vec![],
             egui,
@@ -532,7 +532,7 @@ impl Browser {
             true => flow.agents.iter().map(|a| Brain::new(a, provider, &model.key, &model.name).map(Some)).collect(),
             false => Ok(vec![None]),
         };
-        let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Agent window."))?;
+        let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Flow window."))?;
         let many = flow.agents.len() > 1;
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
             let url = crate::web_url(&spec.start).expect("checked when the flow was read");
@@ -619,7 +619,7 @@ impl Browser {
                 return false;
             }
         };
-        let name = "9Agent".to_owned();
+        let name = "9Flow".to_owned();
         let run = self.new_run();
         let job = Job {
             tab: id,

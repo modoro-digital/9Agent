@@ -1,4 +1,4 @@
-//! Which steps a flow may do without asking. The person decides, for any kind of step, in 9Agent's own window.
+//! Which steps a flow may do without asking. The person decides, for any kind of step, in 9Flow's own window.
 //!
 //! Kept in `approvals.toml` beside the flows and not inside them, so a flow somebody else made never brings its own.
 
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn a_yes_counts_for_one_flow_and_one_button() {
-        let home = std::env::temp_dir().join(format!("9agent-approvals-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("9flow-approvals-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let (a, b) = (home.join("flows/a.toml"), home.join("flows/b.toml"));
         let step = |site: &str, button: &str| Step { site: site.into(), button: button.into(), typed: false };

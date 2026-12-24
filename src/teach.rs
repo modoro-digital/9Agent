@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_saved_lesson_is_a_flow_that_runs() {
-        let dir = std::env::temp_dir().join(format!("9agent-teach-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("9flow-teach-{}", std::process::id()));
         let mut t = lesson();
         t.steps[1].step.notes = "Use the sale price".into();
         t.save(&dir).unwrap();

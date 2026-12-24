@@ -1,4 +1,4 @@
-# USS — First 9Agent prototype on Servo
+# USS — First 9Flow prototype on Servo
 
 **Task:** servo-prototype
 **Opened:** 2026-12-24
@@ -13,7 +13,7 @@
 - [x] **Failure modes checked:** FM-05 silent no-op, FM-06 timeouts, FM-07 one OS, FM-11 rule only in the prompt, FM-12 untrusted input
 
 ## Goal
-9Agent opens its own browser window without Chromium. The owner runs a flow written in plain words, watches each
+9Flow opens its own browser window without Chromium. The owner runs a flow written in plain words, watches each
 agent work with its own cursor, several at once in separate tabs, and gets a report file.
 
 ## Decisions
@@ -21,17 +21,17 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   because a fork without changes only adds upkeep. Servo's JavaScript engine is Mozilla's SpiderMonkey (C++).
 - **Not Chromium:** the owner's decision.
 - **Agent loop:** runs on the user's computer with their own API key, through the official Claude Rust SDK.
-- **CAPTCHA:** the agent stops and the person completes it. 9Agent does not solve or avoid CAPTCHAs.
-- **GPT:** runs through the owner's Codex CLI and ChatGPT sign-in, which 9Agent never reads. Codex gets one tab and
+- **CAPTCHA:** the agent stops and the person completes it. 9Flow does not solve or avoid CAPTCHAs.
+- **GPT:** runs through the owner's Codex CLI and ChatGPT sign-in, which 9Flow never reads. Codex gets one tab and
   nothing else: its commands, files, web search, plugins and own settings are switched off, over a read-only sandbox.
-- **Network guard:** Servo's connections go through a small proxy inside 9Agent, which looks up the address and connects
+- **Network guard:** Servo's connections go through a small proxy inside 9Flow, which looks up the address and connects
   to the one it checked. Private addresses open only if the person opened them, or gave them to an agent.
 - **Approvals:** the owner decided that whether a step needs a yes is the user's choice, purchases included. Asking is the
-  default. Only 9Agent's window changes it; flow files cannot.
+  default. Only 9Flow's window changes it; flow files cannot.
 - **Motion:** Natural or Fast per flow, for the person watching. No randomness, and never chosen by whether a site
   checks for bots.
 - **Teaching:** the agent works in the tab the person has open, under an agent's limits until it is done. It cannot act
-  outside a step, so nothing it does goes unrecorded. A correction made with Fix is saved by 9Agent, not by the model.
+  outside a step, so nothing it does goes unrecorded. A correction made with Fix is saved by 9Flow, not by the model.
 - **Flow files:** either `[[step]]` (`do`, `name`, `prompt`, `notes`, and `done` for what worked) or `[[agent]]`. The step
   format follows the approved editor mockup; its splits, parallel paths, rules and schedule are refused until they work.
 - **Language:** the project is in English. The AI answers in the language the user writes in.
@@ -121,3 +121,5 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
     3 calls took 49,862 tokens in. The person's own `~/.codex/AGENTS.md` still goes along; Codex has no switch for it.
   - Not covered: `[[agent]]` flows, such as the bar flow, still use the AI for every step. A run that ends early on GPT
     shows the number of calls but not the tokens. Only tested on a test shop, not yet over real days on real sites.
+- 2026-12-24: The owner renamed the product from 9Agent to 9Flow: app, command, MCP server and code. Entries above keep the old
+  name. Nothing had to be moved: flows, reports and approvals stay in the same folder, and no key was saved yet.

@@ -86,7 +86,7 @@ impl State {
         matches!(self, Self::Done(_) | Self::Failed(_) | Self::Stopped)
     }
 
-    /// For an agent outside 9Agent. Websites and models can shape the details, so those stay in the window.
+    /// For an agent outside 9Flow. Websites and models can shape the details, so those stay in the window.
     pub fn summary(&self) -> String {
         match self {
             Self::Working => "working".into(),
@@ -97,7 +97,7 @@ impl State {
                 let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
                 format!("done, report at {}", path.display())
             }
-            Self::Failed(_) => "failed; the reason is in the 9Agent window".into(),
+            Self::Failed(_) => "failed; the reason is in the 9Flow window".into(),
             Self::Stopped => "stopped by the person".into(),
         }
     }
@@ -105,12 +105,12 @@ impl State {
 
 pub struct AgentInfo {
     pub name: String,
-    /// Which run works here. 0 for an agent outside 9Agent.
+    /// Which run works here. 0 for an agent outside 9Flow.
     pub run: u64,
     pub limits: limits::Shared,
     /// Where its flow is saved, to remember a step the person always allows.
     pub flow_file: Option<PathBuf>,
-    /// `None` for an agent outside 9Agent that works this tab over MCP.
+    /// `None` for an agent outside 9Flow that works this tab over MCP.
     pub task: Option<AbortHandle>,
     pub log: Vec<String>,
     pub state: State,
@@ -711,7 +711,7 @@ pub fn press_key(webview: &WebView, key: Key, modifiers: Modifiers) {
 }
 
 pub const UNSURE: &str = "This step was carried out, but the page did not show whether it worked. Look at the tab yourself. \
-    9Agent does not do it again.";
+    9Flow does not do it again.";
 
 fn object(value: Value) -> serde_json::Map<String, Value> {
     match value {
