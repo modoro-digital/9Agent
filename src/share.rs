@@ -97,7 +97,8 @@ pub fn check_inputs(flow: &Flow) -> Result<(), String> {
     each_text(&mut flow.clone(), &mut |text, at| {
         // Written in full, because a browser also takes "https:/x" and "https:\\x" for the site x.
         let rest = text.strip_prefix("https://").or(text.strip_prefix("http://"));
-        let plain = rest.is_some_and(|r| !r.starts_with(['/', '\\', '?', '#']));
+        // It also leaves out tabs and line breaks, wherever they are.
+        let plain = !text.contains(char::is_control) && rest.is_some_and(|r| !r.starts_with(['/', '\\', '?', '#']));
         let site = if plain { &text[..site_end(text)] } else { &text[..] };
         if at == At::Address && holes.iter().any(|h| site.contains(h)) {
             bad = Some(format!("{text}: an input cannot stand for the site"));
@@ -406,9 +407,15 @@ prompt = "Send the report"
             assert!(flow::parse(&text).is_err(), "{bad}");
         }
         assert!(check_name("page").is_err() && check_name("a}b").is_err() && check_name("Thành phố").is_ok());
-        for trick in
-            ["https:/{City}/x", "https:{City}/x", "https:///{City}/x", "https:\\\\\\\\{City}/x", " https://{City}/x"]
-        {
+        for trick in [
+            "https:/{City}/x",
+            "https:{City}/x",
+            "https:///{City}/x",
+            "https:\\\\\\\\{City}/x",
+            " https://{City}/x",
+            "https://\\t/{City}/x",
+            "https://\\n/{City}/x",
+        ] {
             let text = TEXT.replace("name = \"Bars\"", "name = \"Bars\"\ninputs = [\"City\"]");
             let text = text.replacen("https://a.com/", &format!("{trick}?"), 1);
             assert!(flow::parse(&text).and_then(|f| check_inputs(&f)).is_err(), "{trick}");
