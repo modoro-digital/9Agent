@@ -6,7 +6,7 @@
 
 9Flow was previously named 9Agent.
 
-> **Status:** early development. There is no installable release, and this branch has no source code yet. An early macOS prototype is on the [`claude/servo-prototype`](https://github.com/modoro-digital/9Agent/tree/claude/servo-prototype) branch. The sections below describe the goals for macOS and Windows; not all of them work today.
+> **Status:** early development. There is no installable release, and this branch has no source code yet. An early macOS prototype is on the [`claude/servo-prototype`](https://github.com/modoro-digital/9Flow/tree/claude/servo-prototype) branch. The sections below describe the goals for macOS and Windows; not all of them work today.
 
 ## How it is meant to work
 
@@ -47,7 +47,7 @@ When collecting data about people or companies, follow each site's terms and the
 
 ## Community
 
-9Flow is a community project, not a commercial product. Ideas, bug reports, and contributions are welcome through [GitHub Issues](https://github.com/modoro-digital/9Agent/issues) and pull requests.
+9Flow is a community project, not a commercial product. Ideas, bug reports, and contributions are welcome through [GitHub Issues](https://github.com/modoro-digital/9Flow/issues) and pull requests.
 
 ## Development
 
