@@ -1,6 +1,7 @@
 //! The window: owns Servo and the tabs, and routes input, drawing and agent requests.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -9,9 +10,9 @@ use egui_glow::EguiGlow;
 use euclid::Scale;
 use servo::{
     ClipboardAction, CompositionEvent, CompositionState, CreateNewWebViewRequest, DevicePoint, ImeEvent, InputEvent,
-    Key, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, RenderingContext,
-    Servo, ServoBuilder, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
-    WindowRenderingContext,
+    Key, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, NavigationRequest,
+    RenderingContext, Servo, ServoBuilder, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use tokio::runtime::Handle;
 use url::Url;
@@ -39,6 +40,8 @@ struct Inbox {
     repaint: RefCell<Vec<WebView>>,
     popups: RefCell<Vec<CreateNewWebViewRequest>>,
     crashed: RefCell<Vec<WebView>>,
+    /// Tabs worked by agents, with the page each one's flow starts on.
+    agents: RefCell<HashMap<WebViewId, Url>>,
 }
 
 impl WebViewDelegate for Inbox {
@@ -47,6 +50,29 @@ impl WebViewDelegate for Inbox {
     }
     fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
         self.popups.borrow_mut().push(request);
+    }
+    /// No website may send a tab to a local file or another program.
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        if matches!(request.url.scheme(), "http" | "https" | "about" | "data" | "blob") {
+            request.allow();
+        } else {
+            eprintln!("blocked a page from opening a {}: address", request.url.scheme());
+            request.deny();
+        }
+    }
+    /// Servo asks here for every load, so this also covers links, frames and page scripts. It does not
+    /// ask again after a redirect; `Tab::script_done` keeps the agent from reading where that led.
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        let url = load.request().url.clone().into_url();
+        let blocked = self.agents.borrow().get(&webview.id()).is_some_and(|start| !crate::agent_may_load(&url, start));
+        if blocked {
+            eprintln!("blocked an agent's tab from loading {url}");
+            let mut answer = load.intercept(WebResourceResponse::new(url));
+            answer.send_body_data(
+                b"<p>9Agent blocked this address: agents may not open local or private addresses.".to_vec(),
+            );
+            answer.finish();
+        }
     }
     fn notify_crashed(&self, webview: WebView, reason: String, _backtrace: Option<String>) {
         eprintln!("page crashed: {reason}");
@@ -300,9 +326,17 @@ impl Browser {
         let many = flow.agents.len() > 1;
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
             let url = crate::web_url(&spec.start).expect("checked when the flow was read");
-            let id = self.open_tab(url);
+            let id = self.open_tab(url.clone());
+            let webview = self.tab(id).expect("just added").webview.id();
+            self.inbox.agents.borrow_mut().insert(webview, url.clone());
             let task = runtime.spawn(agent::run(id, flow.name.clone(), spec.name.clone(), brain, proxy.clone()));
-            let info = AgentInfo { name: spec.name, task: task.abort_handle(), log: vec![], state: State::Working };
+            let info = AgentInfo {
+                name: spec.name,
+                start: url,
+                task: task.abort_handle(),
+                log: vec![],
+                state: State::Working,
+            };
             self.tab(id).expect("just added").agent = Some(info);
         }
         self.shell.grid = many;

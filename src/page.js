@@ -3,8 +3,13 @@
   const TEXT_MAX = 8000, ITEMS_MAX = 120;
   const store = window.__nineagent ||= { items: [] };
   const clean = (s, n) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
-  const label = (e) => clean(e.getAttribute("aria-label") || e.innerText || e.placeholder ||
-    e.value || e.title || e.name || (e.querySelector("img") || {}).alt, 90);
+  const secret = (e) => e.type === "password" || /cc-|one-time-code/.test(e.autocomplete || "");
+  // What a field holds is never shown: it may be a password the browser or the person filled in.
+  const label = (e) => clean(e.getAttribute("aria-label") || e.innerText ||
+    (/^(submit|button|reset)$/.test(e.type) && e.value) || (e.labels && e.labels[0] && e.labels[0].innerText) ||
+    e.placeholder || e.title || e.name || (e.querySelector("img") || {}).alt, 90);
+  const isSearch = (e) => !secret(e) && (e.type === "search" || e.name === "q" || e.getAttribute("role") === "searchbox" ||
+    !!e.closest("[role=search]"));
 
   if (op === "snapshot") {
     const found = document.querySelectorAll(
@@ -45,11 +50,22 @@
   }
   e.scrollIntoView({ block: "center", inline: "center" });
   const r = e.getBoundingClientRect();
-  // Some search engines search by POST; that changes nothing, so it needs no approval.
-  const posts = e.form && (e.form.method || "").toLowerCase() === "post" && !e.form.querySelector("[name=q],[type=search]");
+  const x = r.left + Math.min(r.width / 2, 200), y = r.top + r.height / 2;
+  // Otherwise the click would land on something other than what was checked or approved.
+  const hit = document.elementFromPoint(x, y);
+  const owner = hit && hit.closest("label");
+  if (!hit || !(e.contains(hit) || hit.contains(e) || (owner && owner.control === e))) {
+    return JSON.stringify({ error: `Element [${id}] is covered by something else, such as a banner.` });
+  }
+  // Read through the prototype: a field named "method" would hide the form's own.
+  const method = e.form && (e.hasAttribute("formmethod") ? e.formMethod :
+    Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "method").get.call(e.form));
+  const searchForm = e.form && (e.form.getAttribute("role") === "search" || !!e.form.querySelector("[name=q],[type=search]"));
   return JSON.stringify({
-    x: r.left + Math.min(r.width / 2, 200), y: r.top + r.height / 2,
-    label: label(e), secret: e.type === "password" || /cc-|one-time-code/.test(e.autocomplete || ""),
-    posts: !!posts && /^(submit|image)$/.test(e.type), enter_posts: !!posts,
+    x, y, label: label(e), link: e.tagName === "A", secret: secret(e),
+    editable: e.tagName === "TEXTAREA" || (e.tagName === "INPUT" &&
+      /^(text|search|email|url|tel|number|date|time|month|week|datetime-local|password)$/.test(e.type)),
+    // Searching changes nothing, so it needs no approval, whichever method the site uses.
+    posts: method === "post" && /^(submit|image)$/.test(e.type) && !searchForm, enter_sends: !isSearch(e),
   });
 }

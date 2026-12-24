@@ -23,7 +23,9 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - **Agent loop:** runs on the user's computer with their own API key, through the official Claude Rust SDK.
 - **CAPTCHA:** the agent stops and the person completes it. 9Agent does not solve or avoid CAPTCHAs.
 - **Rules enforced in code, not only in the prompt:** http and https only; no typing into password, card or one-time
-  code fields; a yes from the person before clicks such as buy, send or delete; at most 40 steps.
+  code fields; field contents are never shown to the model; a yes from the person before clicks such as buy, send or
+  delete, checked again if the page changes; no local or private addresses except the site the flow starts on; at most
+  40 steps.
 
 ## Acceptance
 - [x] A window with tabs loads real websites
@@ -51,3 +53,6 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - 2026-12-24: A click on "Buy now" waited for an answer; yes clicked it, no did not. The yes and no were given by a
   temporary test build, not by pressing the buttons. Typing into a password field was refused.
 - Known gaps: no schedule yet, no choosing from drop-down lists, no Windows run, Google's left column is partly covered.
+- 2026-12-24: Fixed the findings of an automated security review and checked each one in the running browser.
+  Still open: after a redirect to a private address the request itself is sent, though the agent cannot read the
+  answer; a public name that resolves to a private address is not caught; agents may visit any public site unasked.
