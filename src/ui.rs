@@ -222,7 +222,10 @@ pub fn approval(ui: &mut Ui, tab: &Tab, cmds: &mut Vec<Cmd>) {
             }
         }
         let saved = tab.agent.as_ref().is_some_and(|a| a.flow_file.is_some());
-        let about = "This exact button on this site, in this flow only";
+        let about = match &tab.offer {
+            Some(step) if step.typed => "Whatever text it sends from this field on this site, in this flow only",
+            _ => "This exact button on this site, in this flow only",
+        };
         if saved && tab.offer.is_some() && ui.button("Always in this Flow").on_hover_text(about).clicked() {
             cmds.push(Cmd::AllowAlways(tab.id));
         }
@@ -278,7 +281,8 @@ fn permissions(ui: &mut Ui, path: &std::path::Path, permissions: &mut Permission
             let mut gone = None;
             for (i, step) in approvals.allow.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(format!("Always allowed: {} on {}", short(&step.button, 24), step.site));
+                    let any = if step.typed { "any text in " } else { "" };
+                    ui.label(format!("Always allowed: {any}{} on {}", short(&step.button, 24), step.site));
                     if ui.small_button("Remove").clicked() {
                         gone = Some(i);
                     }

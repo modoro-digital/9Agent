@@ -16,6 +16,9 @@ pub struct Step {
     pub site: String,
     /// Its words, or those of the field where Enter sends something.
     pub button: String,
+    /// Sending from a field, whatever the text. A button with the same words is another step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -28,8 +31,8 @@ pub struct Approvals {
 
 impl Approvals {
     /// Exact words on the exact site, so that a changed page asks again.
-    pub fn covers(&self, site: &str, button: &str) -> bool {
-        self.never_ask || self.allow.iter().any(|s| s.site == site && s.button == button)
+    pub fn covers(&self, step: &Step) -> bool {
+        self.never_ask || self.allow.contains(step)
     }
 }
 
@@ -57,6 +60,14 @@ pub fn save(home: &Path, flow: &Path, approvals: &Approvals) -> Result<(), Strin
     std::fs::write(home.join(FILE), text).map_err(|e| e.to_string())
 }
 
+/// For a new flow at a place where another one was: it must not inherit that one's approvals.
+pub fn forget(home: &Path, flow: &Path) -> Result<(), String> {
+    if load(home, flow) == Approvals::default() {
+        return Ok(());
+    }
+    save(home, flow, &Approvals::default())
+}
+
 fn key(flow: &Path) -> Result<PathBuf, String> {
     std::path::absolute(flow).map_err(|e| e.to_string())
 }
@@ -78,14 +89,19 @@ mod tests {
         let home = std::env::temp_dir().join(format!("9agent-approvals-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let (a, b) = (home.join("flows/a.toml"), home.join("flows/b.toml"));
-        let buy = Step { site: "shop.com".into(), button: "Buy \"now\"".into() };
-        save(&home, &a, &Approvals { never_ask: false, allow: vec![buy] }).unwrap();
+        let step = |site: &str, button: &str| Step { site: site.into(), button: button.into(), typed: false };
+        let buy = step("shop.com", "Buy \"now\"");
+        save(&home, &a, &Approvals { never_ask: false, allow: vec![buy.clone()] }).unwrap();
         save(&home, &b, &Approvals { never_ask: true, allow: vec![] }).unwrap();
         let of_a = load(&home, &a);
-        assert!(of_a.covers("shop.com", "Buy \"now\""));
-        assert!(!of_a.covers("shop.com", "Buy all") && !of_a.covers("evil.com", "Buy \"now\""));
-        assert!(load(&home, &b).covers("any.com", "Send"));
+        assert!(of_a.covers(&buy) && !of_a.covers(&Step { typed: true, ..buy }));
+        assert!(!of_a.covers(&step("shop.com", "Buy all")) && !of_a.covers(&step("evil.com", "Buy \"now\"")));
+        assert!(load(&home, &b).covers(&step("any.com", "Send")));
         assert_eq!(load(&home, &home.join("flows/new.toml")), Approvals::default());
+
+        forget(&home, &a).unwrap();
+        assert_eq!(load(&home, &a), Approvals::default(), "a new flow in its place asks again");
+        assert!(load(&home, &b).never_ask);
 
         std::fs::write(home.join(FILE), "broken").unwrap();
         assert_eq!(load(&home, &b), Approvals::default(), "a broken file grants nothing");

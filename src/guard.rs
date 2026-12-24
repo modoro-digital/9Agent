@@ -6,7 +6,7 @@
 //!
 //! Not covered: WebSockets, which Servo opens without the proxy. `limits.rs` still checks their address as written.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,19 +21,32 @@ const HEAD_MAX: usize = 8 * 1024;
 const CONNECT_MAX: Duration = Duration::from_secs(10);
 
 /// `host:port` of the places that may be private: those the person opened, and local sites an agent was given.
+/// The value is whether one really led to a private address.
 #[derive(Clone, Default)]
-pub struct Opened(Arc<Mutex<HashSet<String>>>);
+pub struct Opened(Arc<Mutex<HashMap<String, bool>>>);
 
 impl Opened {
     pub fn add(&self, url: &Url) {
-        if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) {
-            self.0.lock().expect("never held across a panic").insert(format!("{host}:{port}"));
+        if let Some(place) = place(url) {
+            self.0.lock().expect("never held across a panic").entry(place).or_default();
         }
     }
 
-    fn has(&self, place: &str) -> bool {
-        self.0.lock().expect("never held across a panic").contains(place)
+    /// Whether `url` is on a private site the person opened. Such a page may use other private places, as an app on
+    /// this computer uses its server; a page from the internet may not.
+    pub fn is_private_site(&self, url: &Url) -> bool {
+        place(url).is_some_and(|p| self.0.lock().expect("never held across a panic").get(&p) == Some(&true))
     }
+
+    /// Whether a place that turned out to be private was opened.
+    fn allows_private(&self, place: &str) -> bool {
+        let mut all = self.0.lock().expect("never held across a panic");
+        all.get_mut(place).map(|private| *private = true).is_some()
+    }
+}
+
+fn place(url: &Url) -> Option<String> {
+    Some(format!("{}:{}", url.host_str()?, url.port_or_known_default()?))
 }
 
 /// Starts the guard and returns its address for Servo.
@@ -96,11 +109,10 @@ async fn connect(place: &str, opened: &Opened) -> Result<TcpStream, &'static str
     let port: u16 = port.parse().map_err(|_| "400 Bad Request")?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let found = tokio::net::lookup_host((host, port)).await.map_err(|_| "502 Bad Gateway")?;
-    let may = opened.has(place);
     let mut answer = "502 Bad Gateway";
     // Connects to the very address that was checked, so a second lookup cannot give another one.
     for address in found {
-        if is_private(address.ip()) && !may {
+        if is_private(address.ip()) && !opened.allows_private(place) {
             eprintln!("blocked {place}: it leads to the local or private address {}", address.ip());
             answer = "403 Forbidden";
             continue;
@@ -137,8 +149,11 @@ mod tests {
             };
             // A name, not an address: what counts is where it leads.
             assert_eq!(ask("localhost").await, "HTTP/1.1 403");
-            opened.add(&Url::parse(&format!("http://localhost:{port}/x")).unwrap());
+            let url = Url::parse(&format!("http://localhost:{port}/x")).unwrap();
+            opened.add(&url);
+            assert!(!opened.is_private_site(&url), "not known before it is reached");
             assert_eq!(ask("localhost").await, "HTTP/1.1 200");
+            assert!(opened.is_private_site(&url));
             assert_eq!(ask("127.0.0.1").await, "HTTP/1.1 403", "another name for it was not opened");
         });
     }

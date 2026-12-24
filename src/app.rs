@@ -78,13 +78,12 @@ impl WebViewDelegate for Inbox {
         let page = load.request().is_for_main_frame;
         let refused = limits.is_some_and(|l| if page { l.may_visit(&url).is_err() } else { !l.may_load(&url) });
         if !refused {
-            // Of agents' loads, only local sites they were given: a public name must not lead to a private address.
-            if self
-                .agents
-                .borrow()
-                .get(&webview.id())
-                .is_none_or(|l| l.local.iter().any(|a| a.origin() == url.origin()))
-            {
+            let may_be_private = match self.agents.borrow().get(&webview.id()) {
+                Some(limits) => limits.may_be_private(&url),
+                // The person's own tab. What a page from the internet loads by itself is not their choice.
+                None => page || webview.url().is_some_and(|u| self.opened.is_private_site(&u)),
+            };
+            if may_be_private {
                 self.opened.add(&url);
             }
         } else {
@@ -324,6 +323,8 @@ impl Browser {
             let address = guard::start(runtime, inbox.opened.clone()).expect("could not start the network guard");
             preferences.network_http_proxy_uri = address.clone();
             preferences.network_https_proxy_uri = address;
+            // NO_PROXY from the environment would lead around the guard.
+            preferences.network_http_no_proxy.clear();
             None
         };
         let waker = Box::new(Waker(proxy.clone()));

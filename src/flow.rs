@@ -145,7 +145,9 @@ pub fn save(flow: &Flow, dir: &Path, old: Option<&Path>) -> Result<PathBuf, Stri
     if let Some(old) = old {
         return std::fs::write(old, text).map(|()| old.to_owned()).map_err(|e| e.to_string());
     }
-    write_new(dir, &flow.name, "toml", &text)
+    let path = write_new(dir, &flow.name, "toml", &text)?;
+    crate::approvals::forget(Path::new(""), &path)?;
+    Ok(path)
 }
 
 /// Writes `name.ext`, or `name-2.ext` and so on if taken. Never replaces a file.

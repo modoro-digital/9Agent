@@ -468,7 +468,11 @@ impl Tab {
         if read_only && (sensitive || types) {
             return self.finish(Err("This agent may only read, so this step is not allowed. Go on without it.".into()));
         }
-        let ahead = self.agent.as_ref().is_some_and(|a| a.limits.approvals.covers(&site, &label));
+        let step = approvals::Step { site, button: label.clone(), typed: matches!(job.action, Action::Type { .. }) };
+        // A button without words could be any button.
+        let named = page["unnamed"] != true;
+        let approvals = self.agent.as_ref().map(|a| &a.limits.approvals);
+        let ahead = approvals.is_some_and(|a| a.never_ask || named && a.covers(&step));
         let sensitive = sensitive && !ahead && job.allowed.as_ref() != Some(&what);
         if !sensitive && let Some((at, step)) = &job.arrived {
             if *step != what {
@@ -521,9 +525,7 @@ impl Tab {
             }
         }
         if sensitive {
-            // A button without words could be any button.
-            let named = page["unnamed"] != true;
-            self.offer = named.then_some(approvals::Step { site, button: label });
+            self.offer = named.then_some(step);
             self.set_state(State::Approval(what));
         }
     }

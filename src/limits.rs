@@ -93,7 +93,13 @@ impl Limits {
     pub fn may_load(&self, url: &Url) -> bool {
         // Without a host it stays inside the page. file: does not.
         let Some(host) = url.host() else { return matches!(url.scheme(), "about" | "data" | "blob") };
-        !is_local(&host) || self.local.iter().any(|a| a.origin() == url.origin())
+        !is_local(&host) || self.may_be_private(url)
+    }
+
+    /// Whether `url` is a local site the agent was given. A public name never is, even as the page it starts on: that
+    /// name could lead to a private address.
+    pub fn may_be_private(&self, url: &Url) -> bool {
+        url.host().is_some_and(|h| is_local(&h)) && self.local.iter().any(|a| a.origin() == url.origin())
     }
 
     /// Whether the tab may show `url` as its page. The error is for the model and the person.
@@ -175,6 +181,7 @@ mod tests {
             assert!(limits.may_visit(&url(text)).is_err(), "{text}");
         }
         assert!(limits.may_load(&url("https://www.google.com/")));
+        assert!(!limits.may_be_private(&url("https://example.com/")), "its name may lead to this computer");
     }
 
     #[test]
