@@ -1,29 +1,34 @@
 # 9Agent
 
-Trình duyệt AI cho macOS và Windows, viết bằng Rust. Người dùng giao mục tiêu bằng lời; 9Agent lập kế hoạch, thao tác trên nhiều trang web và ứng dụng, rồi trả kết quả.
+An AI browser for macOS and Windows, written in Rust. Describe a goal in plain language; 9Agent plans the steps, works across websites and apps, and returns the result.
 
-> **Trạng thái:** mới khởi tạo. Repo chưa có mã nguồn và chưa có bản cài đặt. Các tính năng dưới đây là mục tiêu thiết kế, chưa hoạt động.
+> **Status:** just started. This repository has no source code or installable build yet. The features below are design goals and do not work today.
 
-## Tính năng dự kiến
+## Planned features
 
-- **Deep Action:** chia mục tiêu thành từng bước rồi thực hiện trên web và ứng dụng, như bấm nút, điền biểu mẫu, đặt lịch, đăng bài. Tác vụ có thể chạy trong cửa sổ riêng.
-- **Deep Search:** thu thập thông tin từ trang công khai và tài khoản người dùng đã đăng nhập (X, Reddit, email, CRM), rồi tổng hợp thành báo cáo.
-- **Bộ nhớ cục bộ:** mặc định lưu dữ liệu trên máy người dùng và mã hóa thông tin đăng nhập.
+- **Deep Action:** breaks a goal into steps and carries them out on websites and in apps, such as clicking, filling in forms, scheduling, and posting. Tasks can run in a separate window.
+- **Deep Search:** gathers information from public pages and from accounts the user is signed in to (X, Reddit, email, CRM), then compiles it into a report.
+- **Local memory:** stores data on the user's device by default and encrypts login credentials.
 
-## Trường hợp sử dụng
+## Use cases
 
-- Nghiên cứu thị trường, nhà đầu tư và đối thủ
-- Thu thập đánh giá, phản hồi hoặc gửi biểu mẫu trên nhiều trang
-- Lên lịch trình chuyến đi, chuẩn bị hồ sơ ứng tuyển và các quy trình lặp lại trên nhiều tab
+- **Shopping:** compare products, prices, and reviews across stores, then prepare an order for the user to approve
+- **Lead generation:** find potential customers that match a target profile and organize them into a list
+- **Market research:** collect and summarize market data, trends, and customer feedback
+- **Competitor analysis:** track and compare competitors' products, pricing, and messaging
+- **Software and website testing:** run through user flows, check forms and links, and report problems with the steps to reproduce them
+- **Repetitive multi-tab work:** submit forms across sites, plan trips, and prepare job applications
 
-## Giới hạn cần biết
+## Known limits
 
-Agent điều khiển trình duyệt có thể thao tác sai trên giao diện phức tạp, lặp bước hoặc dừng ở CAPTCHA. Nội dung trang web độc hại cũng có thể tìm cách điều khiển agent (prompt injection). Hãy giám sát khi agent chạy, nhất là trước các bước gửi, đăng hoặc thanh toán.
+Browser agents can misread complex layouts, repeat steps, or stop at a CAPTCHA. Malicious web pages can also try to take control of an agent (prompt injection). Supervise the agent while it runs, especially before it sends, posts, or pays for anything.
 
-## Phát triển
+When collecting data about people or companies, follow each site's terms and the privacy laws that apply. Test only websites and software you own or have permission to test.
 
-Dự án dùng [Rust](https://www.rust-lang.org/tools/install) và Cargo. Hướng dẫn build sẽ được bổ sung cùng mã nguồn đầu tiên.
+## Development
 
-## Giấy phép
+9Agent uses [Rust](https://www.rust-lang.org/tools/install) and Cargo. Build instructions will be added with the first source code.
 
-Phát hành theo [giấy phép MIT](LICENSE).
+## License
+
+Released under the [MIT License](LICENSE).
