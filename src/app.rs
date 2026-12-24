@@ -33,6 +33,7 @@ use crate::approvals;
 #[cfg(target_os = "macos")]
 use crate::background::Background;
 use crate::branch;
+use crate::changes;
 use crate::composio;
 use crate::editor::{self, Editor};
 use crate::flow::{self, Flow};
@@ -1146,7 +1147,15 @@ impl Browser {
         let file = flow.path.as_ref().and_then(|p| std::path::absolute(p).ok());
         let before =
             self.shell.runs.iter().rev().filter(|r| Some(&r.flow) == file.as_ref()).find_map(|r| r.report.clone());
-        let plan = replay::Plan { steps, rules: flow.rules.clone(), plain_report: flow.plain_report, before };
+        let seen = file.as_ref().filter(|_| flow.plain_report && flow.only_changes).map(|f| changes::file(f));
+        let plan = replay::Plan {
+            steps,
+            rules: flow.rules.clone(),
+            plain_report: flow.plain_report,
+            // The last report may only say that nothing changed.
+            before: seen.clone().filter(|s| s.exists()).or(before),
+            seen,
+        };
         let mut tabs = vec![];
         let starts: Result<Vec<_>, _> = flow.agents.iter().map(|a| crate::web_url(&a.start)).collect();
         for ((spec, url), brain) in flow.agents.into_iter().zip(starts?).zip(brains) {

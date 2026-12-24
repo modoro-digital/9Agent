@@ -27,6 +27,7 @@ mod approvals;
 mod background;
 mod beside;
 mod branch;
+mod changes;
 mod chat;
 #[cfg(unix)]
 mod cli;

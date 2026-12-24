@@ -118,8 +118,8 @@ impl Server {
             "close_tab" => return self.ask_app(|reply| AppEvent::CloseTab { tab, reply }).await?,
             "learn_fields" => return self.learn_fields(tab, args.get("rows").cloned().unwrap_or_default()).await,
             "save_flow" => {
-                let plain = args.get("plain_report").and_then(Value::as_bool).unwrap_or(false);
-                return self.save_flow(tab, text("name")?, plain).await;
+                let on = |key| args.get(key).and_then(Value::as_bool).unwrap_or(false);
+                return self.save_flow(tab, text("name")?, on("plain_report"), on("only_changes")).await;
             }
             _ => {}
         }
@@ -266,9 +266,11 @@ impl Server {
         Ok(format!("Learned. From now on this step reads: {now}"))
     }
 
-    async fn save_flow(&self, tab: u64, name: &str, plain_report: bool) -> Result<String, String> {
+    async fn save_flow(&self, tab: u64, name: &str, plain_report: bool, only_changes: bool) -> Result<String, String> {
         let (mut flow, old) = self.ask_app(|reply| AppEvent::Taught { tab, reply }).await??;
-        (flow.name, flow.plain_report) = (name.trim().to_owned(), plain_report || flow.plain_report);
+        flow.name = name.trim().to_owned();
+        flow.only_changes |= only_changes;
+        flow.plain_report |= plain_report || only_changes;
         // Read once more, which also fills in what is made from the steps.
         let flow = share::read(&toml::to_string(&flow).map_err(|e| e.to_string())?)?;
         let old = old.map(|p| flow::load(&p)).transpose()?;
@@ -535,7 +537,8 @@ pub fn tools() -> Vec<Tool> {
             "Save the steps shown in a tab as a flow, or, after edit_flow, over the old one.",
             obj(
                 json!({"tab": tab, "name": text("A short name the person will recognise"),
-                    "plain_report": {"type": "boolean", "description": "Reports are tables of the learned fields, without a model"}}),
+                    "plain_report": {"type": "boolean", "description": "Reports are tables of the learned fields, without a model"},
+                    "only_changes": {"type": "boolean", "description": "Such a report holds only rows that are new or gone since the last run, and is not sent if there are none"}}),
                 json!(["tab", "name"]),
             ),
         ),

@@ -270,10 +270,10 @@ impl Teach {
             return Err("This flow has paths now, which the chat cannot show. Change it with Edit, under Flows.".into());
         }
         let known = |s: &Step| taught.iter().any(|t| t.kind == Kind::Send && t.name == s.name);
-        let (motion, permissions, plain_report, rules, sends) = old
+        let (motion, permissions, (plain_report, only_changes), rules, sends) = old
             .map(|f| {
                 let sends = f.steps.into_iter().filter(|s| s.kind == Kind::Send && !known(s));
-                (f.motion, f.permissions, f.plain_report, f.rules, sends.collect::<Vec<_>>())
+                (f.motion, f.permissions, (f.plain_report, f.only_changes), f.rules, sends.collect::<Vec<_>>())
             })
             .unwrap_or_default();
         Ok(Flow {
@@ -282,6 +282,7 @@ impl Teach {
             motion,
             permissions,
             plain_report,
+            only_changes,
             agents: vec![],
             steps: taught.into_iter().chain(sends).collect(),
             path: None,

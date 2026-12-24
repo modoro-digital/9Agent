@@ -15,13 +15,14 @@ use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use chrono::{Local, TimeDelta};
+use chrono::{DateTime, Local, TimeDelta};
 use tokio::sync::oneshot;
 use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::{self, Action, Job, Kit, Msg, Part, Provider, Target};
 use crate::branch;
+use crate::changes;
 use crate::flow::{ANY, Kind, ScriptStep, Step, Take};
 use crate::sends;
 use crate::tab;
@@ -84,6 +85,8 @@ pub struct Plan {
     pub plain_report: bool,
     /// The report of the run before, for conditions such as "cheaper than last time".
     pub before: Option<PathBuf>,
+    /// What the last run read, if the report is to hold only what changed since. See `changes.rs`.
+    pub seen: Option<PathBuf>,
 }
 
 struct Run<'a> {
@@ -100,6 +103,10 @@ struct Run<'a> {
     /// Whether a step that reads was carried out, so that the person expects a report.
     has_read: bool,
     report: Option<(PathBuf, String)>,
+    /// What to compare with next time.
+    now_seen: Option<String>,
+    /// The report says that nothing changed.
+    no_news: bool,
 }
 
 /// What a step read, for the report.
@@ -122,6 +129,10 @@ pub async fn run(
     let mut run = Run::open(job, plan, model, proxy).await?;
     run.go(0..plan.steps.len()).await.map_err(|f| f.why)?;
     run.write_owed().await?;
+    // Only now: what changed must still be news if this run did not get to send it.
+    if let (Some(file), Some(tables)) = (&plan.seen, &run.now_seen) {
+        changes::keep(file, tables).map_err(|e| format!("Could not save what it read for next time: {e}"))?;
+    }
     Ok(run.report.map(|(path, _)| path))
 }
 
@@ -182,6 +193,8 @@ impl<'a> Run<'a> {
             left_out: vec![],
             has_read: false,
             report: None,
+            now_seen: None,
+            no_news: false,
         })
     }
 
@@ -256,6 +269,10 @@ impl<'a> Run<'a> {
             }
             Kind::Send => {
                 self.write_owed().await?;
+                if self.no_news {
+                    self.note(format!("Step {}: nothing changed, so nothing is sent", self.number(ix)));
+                    return Ok(ix + 1);
+                }
                 let (_, text) = self.report.as_ref().ok_or("there is no report to send yet".to_owned())?;
                 let place = step.place.as_ref().ok_or(NO_PLACE.to_owned())?;
                 let what = sends::Report { title: self.job.flow.clone(), text: text.clone() };
@@ -615,6 +632,21 @@ impl<'a> Run<'a> {
         self.found.push(Found { key, text: for_reading(&self.page), table: None });
     }
 
+    /// What is new in these tables, if the person wants only that.
+    fn news(&mut self, tables: String) -> String {
+        let Some(file) = &self.plan.seen else { return tables };
+        let before = std::fs::read_to_string(file).unwrap_or_default();
+        let since = std::fs::metadata(file).and_then(|m| m.modified()).map(DateTime::<Local>::from);
+        self.now_seen = Some(changes::merged(&before, &tables));
+        let Ok(since) = since.map(|t| t.format("%-d %B, %H:%M")) else { return tables };
+        let news = changes::since(&before, &tables);
+        self.no_news = news.is_none();
+        match news {
+            Some(news) => format!("New since {since}:\n\n{news}\n"),
+            None => format!("Nothing changed since {since}.\n"),
+        }
+    }
+
     /// Has the model do steps `ix` to `last` and returns its closing words. What it did is remembered.
     /// Past the last step, it only writes the report the flow owes.
     async fn ask_model(
@@ -632,7 +664,11 @@ impl<'a> Run<'a> {
             }
             let tables: Option<Vec<_>> = self.found.iter().map(|f| f.table.as_deref()).collect();
             if let Some(tables) = tables.filter(|t| only_writes && self.plan.plain_report && !t.is_empty()) {
-                return Ok(format!("# {}\n\n{}", self.job.flow, tables.join("\n\n")));
+                let tables = tables.join("\n\n");
+                return Ok(format!("# {}\n\n{}", self.job.flow, self.news(tables)));
+            }
+            if self.plan.seen.is_some() {
+                self.note("Reports everything, not only changes: a step read whole texts".into());
             }
             task += "Read so far:\n";
             task.extend(self.found.iter().map(|f| format!("{}\n", f.text)));

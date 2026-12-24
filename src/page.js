@@ -45,7 +45,10 @@
       shown++;
     }
     store.next = next;
-    const text = (document.body ? document.body.innerText : "").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n");
+    // Headings and columns are marked as in Markdown, which says more to a model than the bare words.
+    const heads = new Map([...document.querySelectorAll("h1,h2,h3")].map((h) => [clean(h.innerText, 300), "#".repeat(h.tagName[1]) + " "]));
+    const text = (document.body ? document.body.innerText : "").replace(/ *\t[ \t]*/g, " | ").replace(/ +/g, " ")
+      .replace(/\n\s*\n+/g, "\n").split("\n").map((l) => (l.trim() && heads.get(l.trim()) || "") + l).join("\n");
     // Detected so the agent can stop for a person. 9Flow never tries to solve or avoid one.
     // On a page with real content it only guards a form (or is a site-wide badge), so reading can go on.
     const captcha = location.pathname.startsWith("/sorry/") || text.length < 1500 &&

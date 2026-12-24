@@ -38,6 +38,9 @@ pub struct Flow {
     /// Writes the report as plain tables, without a model, when every step read only fields.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plain_report: bool,
+    /// Leaves out of a plain report what the last run read too, and sends nothing if nothing is new.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_changes: bool,
     /// What runs. For a flow of steps, `parse` fills this in from them.
     #[serde(rename = "agent", default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentSpec>,
@@ -467,16 +470,22 @@ pub struct Settings {
     pub motion: Motion,
     pub permissions: Permissions,
     pub plain_report: bool,
+    pub only_changes: bool,
 }
 
 impl Flow {
     pub fn settings(&self) -> Settings {
-        Settings { motion: self.motion, permissions: self.permissions.clone(), plain_report: self.plain_report }
+        Settings {
+            motion: self.motion,
+            permissions: self.permissions.clone(),
+            plain_report: self.plain_report,
+            only_changes: self.only_changes,
+        }
     }
 }
 
 fn with_settings(text: &str, settings: &Settings) -> Result<String, String> {
-    let Settings { motion, permissions, plain_report } = settings;
+    let Settings { motion, permissions, plain_report, only_changes } = settings;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut table = toml_edit::InlineTable::new();
     table.insert("style", motion.style.name().into());
@@ -489,8 +498,10 @@ fn with_settings(text: &str, settings: &Settings) -> Result<String, String> {
     if *permissions != Permissions::default() || doc.contains_key("permissions") {
         doc["permissions"] = toml_edit::value(table);
     }
-    if *plain_report || doc.contains_key("plain_report") {
-        doc["plain_report"] = toml_edit::value(*plain_report);
+    for (key, on) in [("plain_report", *plain_report), ("only_changes", *only_changes)] {
+        if on || doc.contains_key(key) {
+            doc[key] = toml_edit::value(on);
+        }
     }
     let text = doc.to_string();
     // A setting that would make the flow unusable is not saved.
@@ -631,12 +642,12 @@ mod tests {
         for before in ["", "motion = { speed = 3 }\n", "[motion]\nstyle = 'natural'\n"] {
             let text = with_settings(
                 &format!("# Note\nname = 'x'\n{before}\n{agent}"),
-                &Settings { motion, permissions: permissions.clone(), plain_report: true },
+                &Settings { motion, permissions: permissions.clone(), plain_report: true, only_changes: true },
             )
             .unwrap();
             let flow = parse(&text).unwrap();
             assert_eq!((flow.motion, flow.permissions), (motion, permissions.clone()), "{text}");
-            assert!(flow.plain_report);
+            assert!(flow.plain_report && flow.only_changes);
             assert!(text.starts_with("# Note\nname = 'x'\n") && text.ends_with(agent), "{text}");
         }
         assert!(parse(&format!("name = 'x'\nmotion = {{ speed = 0 }}\n{agent}")).is_err());

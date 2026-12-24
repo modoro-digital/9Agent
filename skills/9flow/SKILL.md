@@ -79,7 +79,7 @@ it out, once and without detours. Everything you do in a step is repeated later.
 9flow run_flow "Cheapest mugs"
 ```
 
-`--plain_report` makes the report a table of the learned fields in alphabetical order, with no model. Leave it out if the report needs thinking.
+`--plain_report` makes the report a table of the learned fields in alphabetical order, with no model. Leave it out if the report needs thinking. `--only_changes` makes it such a table with only the rows that are new or gone since the last run, and nothing is sent when there are none: right for watching prices or postings.
 Check three things in the test: the state is `done`, the report has the right values, and `cost` says `no AI` if you
 expected that. If the log says that a step no longer fits the page, repair that step.
 

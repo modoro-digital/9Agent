@@ -316,7 +316,17 @@ pub fn plain_report(ui: &mut Ui, flow: &mut Flow) -> bool {
     let reads = flow.steps.iter().any(|s| s.kind == Kind::Read);
     let about = "Puts the values it read into a table, with their sources, and uses no tokens for it. The AI still writes \
                  the report when a step read whole texts.";
-    reads && ui.checkbox(&mut flow.plain_report, "Report as plain tables, without AI").on_hover_text(about).changed()
+    if !reads {
+        return false;
+    }
+    let mut changed =
+        ui.checkbox(&mut flow.plain_report, "Report as plain tables, without AI").on_hover_text(about).changed();
+    if flow.plain_report {
+        let about = "Leaves out what was the same the last time. If nothing is new, nothing is sent.";
+        changed |=
+            ui.checkbox(&mut flow.only_changes, "Only what changed since the last run").on_hover_text(about).changed();
+    }
+    changed
 }
 
 /// A schedule being filled in.
