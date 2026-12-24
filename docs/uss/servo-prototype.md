@@ -26,6 +26,10 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   nothing else: its commands, files, web search, plugins and own settings are switched off, over a read-only sandbox.
 - **Motion:** Natural or Fast per flow, for the person watching. No randomness, and never chosen by whether a site
   checks for bots.
+- **Teaching:** the agent works in the tab the person has open, under an agent's limits until it is done. It cannot act
+  outside a step, so nothing it does goes unrecorded. A correction made with Fix is saved by 9Agent, not by the model.
+- **Flow files:** either `[[step]]` (`do`, `name`, `prompt`, `notes`, and `done` for what worked) or `[[agent]]`. The step
+  format follows the approved editor mockup; its splits, parallel paths, rules and schedule are refused until they work.
 - **Language:** the project is in English. The AI answers in the language the user writes in.
 - **Rules enforced in code, not only in the prompt:** http and https only; no typing into password, card or one-time
   code fields; field contents are never shown to the model; a yes from the person before clicks such as buy, send or
@@ -84,3 +88,9 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   left to end by itself, with no working tools.
 - 2026-12-24: Third review. A page cannot crash 9Agent with a forged position, and a step Codex withdraws no longer waits
   for a yes. Both checked in the running browser.
+- 2026-12-24: Teaching by chat, on GPT. On a test shop, orders in Vietnamese became four steps; a correction to step 3 was
+  applied, saved, and used again when the saved flow ran. It also worked on a Wikipedia article. A temporary test
+  build sent mouse events through the window's own input code: the bubble opens, drags and snaps, clicks on the chat do
+  not reach the page, and Allow once, Don't allow and Stop work. Stop ended Codex. Typing by hand was not tested.
+- Known gaps in teaching: recorded actions guide the model but are not replayed without it, and removing a step does not
+  show the later steps again.

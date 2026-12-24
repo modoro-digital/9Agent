@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
-use crate::agent::{self, MAX_STEPS, Outcome, ToolCall};
+use crate::agent::{self, End, Job, Kit, Outcome, ToolCall};
 
 /// Websites can steer the model, so it gets the tab and nothing else of this computer: no commands, files,
 /// images, plugins, or other agents. The read-only sandbox stays on underneath in case one is missed.
@@ -51,13 +51,11 @@ const OFF: &[&str] = &[
 
 #[derive(Clone)]
 struct TabServer {
-    tab: u64,
-    flow: String,
-    name: String,
+    job: Job,
     proxy: EventLoopProxy<AppEvent>,
     steps: Arc<AtomicUsize>,
-    /// Gets the report's path, which ends the run.
-    saved: mpsc::UnboundedSender<Result<PathBuf, String>>,
+    /// Gets the report or reply that ends the run.
+    end: mpsc::UnboundedSender<Result<End, String>>,
 }
 
 impl ServerHandler for TabServer {
@@ -70,7 +68,7 @@ impl ServerHandler for TabServer {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = agent::tools().into_iter();
+        let tools = agent::tools(self.job.kit).into_iter();
         let tools = tools.map(|(name, about, s)| Tool::new(name, about, s.as_object().cloned().unwrap_or_default()));
         Ok(ListToolsResult::with_all_items(tools.collect()))
     }
@@ -80,22 +78,22 @@ impl ServerHandler for TabServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if self.steps.fetch_add(1, Ordering::Relaxed) >= MAX_STEPS {
-            let _ = self.saved.send(Err(agent::out_of_steps()));
+        if self.steps.fetch_add(1, Ordering::Relaxed) >= self.job.kit.max_steps() {
+            let _ = self.end.send(Err(agent::out_of_steps(self.job.kit)));
         }
         let input = request.arguments.unwrap_or_default().into();
         let call = ToolCall { id: String::new(), name: request.name.into_owned(), input };
         let _wake = crate::mcp::WakeOnDrop(self.proxy.clone());
         // Without this, a step Codex withdrew would still wait for a yes, and run on it.
         let outcome = tokio::select! {
-            outcome = agent::carry_out(self.tab, &self.flow, &self.name, &call, &self.proxy) => outcome,
+            outcome = agent::carry_out(&self.job, &call, &self.proxy) => outcome,
             () = context.ct.cancelled() => Outcome::Answer(Err("Cancelled".into())),
         };
         let result = match outcome {
             Outcome::Answer(result) => result,
-            Outcome::Saved(path) => {
-                let _ = self.saved.send(Ok(path));
-                Ok("Saved. The task is finished.".into())
+            Outcome::End(end) => {
+                let _ = self.end.send(Ok(end));
+                Ok("The task is finished.".into())
             }
         };
         Ok(crate::mcp::reply(result))
@@ -137,20 +135,12 @@ impl Drop for Group {
     }
 }
 
-pub async fn run(
-    tab: u64,
-    flow: &str,
-    name: &str,
-    prompt: &str,
-    model: &str,
-    proxy: &EventLoopProxy<AppEvent>,
-) -> Result<PathBuf, String> {
+pub async fn run(job: &Job, prompt: &str, model: &str, proxy: &EventLoopProxy<AppEvent>) -> Result<End, String> {
     let dir = PrivateDir::new().map_err(|e| format!("No private folder for Codex: {e}"))?;
     let socket = dir.0.join("s");
     let listener = tokio::net::UnixListener::bind(&socket).map_err(|e| e.to_string())?;
-    let (saved, mut done) = mpsc::unbounded_channel();
-    let server =
-        TabServer { tab, flow: flow.into(), name: name.into(), proxy: proxy.clone(), steps: Arc::default(), saved };
+    let (end, mut done) = mpsc::unbounded_channel();
+    let server = TabServer { job: job.clone(), proxy: proxy.clone(), steps: Arc::default(), end };
     let serve = async {
         // Dropping the set ends every connection with this run.
         let mut connections = tokio::task::JoinSet::new();
@@ -177,11 +167,16 @@ pub async fn run(
         Some(result) = done.recv() => result,
         output = child.wait_with_output() => {
             let output = output.map_err(|e| e.to_string())?;
+            let words = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            // It may answer in plain words instead of calling reply.
+            if job.kit == Kit::Teach && output.status.success() && !words.is_empty() {
+                return Ok(End::Reply(words));
+            }
             // The last words are the model's answer, or else Codex's own error.
             let text = if output.stdout.trim_ascii().is_empty() { output.stderr } else { output.stdout };
             let text = String::from_utf8_lossy(&text);
             let tail: Vec<_> = text.trim().chars().rev().take(400).collect();
-            Err(format!("Codex ended without a report: {}", tail.into_iter().rev().collect::<String>()))
+            Err(format!("Codex ended early: {}", tail.into_iter().rev().collect::<String>()))
         }
         () = serve => Err("The link to Codex broke".into()),
     }

@@ -25,7 +25,7 @@ use winit::keyboard::{Key as WinitKey, NamedKey as WinitNamed};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{UserAttentionType, Window, WindowId};
 
-use crate::agent::{self, Brain, Msg, Provider};
+use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
 use crate::flow::{self, Flow};
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
@@ -195,10 +195,22 @@ impl ApplicationHandler<AppEvent> for App {
                 None => drop(reply.send(Err(NO_TAB.into()))),
             },
             AppEvent::Agent(id, msg) => {
+                b.collect_recorded();
+                let teaching = b.shell.teach.tab == Some(id);
+                let lost = teaching && !b.shell.teach.in_step();
                 let Some(tab) = b.tab(id) else { return };
                 match msg {
+                    Msg::Act { action, reply } if lost && !matches!(action, Action::Read { .. } | Action::Ask(_)) => {
+                        let _ = reply.send(Err("Call begin_step first, so this is saved with a step.".into()));
+                    }
                     Msg::Act { action, reply } => tab.start(action, reply, &self.proxy),
-                    Msg::Finished(Ok(path)) => {
+                    Msg::Teach { change, reply } if teaching => {
+                        let _ = reply.send(b.shell.teach.change(change));
+                    }
+                    // Dropping the reply tells the agent the lesson is over.
+                    Msg::Teach { .. } => {}
+                    Msg::Finished(Ok(End::Reply(text))) => b.end_lesson(Ok(text)),
+                    Msg::Finished(Ok(End::Report(path))) => {
                         tab.log(format!("Saved {}", path.display()));
                         tab.stop(State::Done(path));
                     }
@@ -221,6 +233,7 @@ impl ApplicationHandler<AppEvent> for App {
         for tab in &mut b.tabs {
             tab.tick(&self.proxy);
         }
+        b.watch_lesson();
         let now = Instant::now();
         let busy = b.tabs.iter().any(Tab::animating);
         if busy {
@@ -299,6 +312,8 @@ impl Browser {
             gpt_model: String::new(),
             flows: flow::load_dir(Path::new("flows")),
             notice: None,
+            teach: Default::default(),
+            chat: Default::default(),
             cmds: vec![],
         };
         let shots = std::env::var("NINEAGENT_SHOTS").ok().map(|dir| Shots { dir, count: 0, next: Instant::now() });
@@ -404,30 +419,17 @@ impl Browser {
             return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
         }
         // All or nothing: a missing key must not leave half the agents running.
-        let provider = self.shell.provider;
-        #[cfg(target_os = "macos")]
-        let needs_key = provider == Provider::Claude && flow.agents.iter().any(|a| a.script.is_empty());
-        #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
-        let mut key = self.shell.key.trim().to_owned();
-        // Read only when a run needs it, because macOS may stop to ask the person.
-        #[cfg(target_os = "macos")]
-        if needs_key && key.is_empty() && std::env::var_os("ANTHROPIC_API_KEY").is_none() {
-            key = crate::keychain::load()
-                .map_err(|e| format!("The saved key could not be read: {e}"))?
-                .unwrap_or_default();
-        }
-        let model = match provider {
-            Provider::Claude => self.shell.model.trim(),
-            Provider::Codex => self.shell.gpt_model.trim(),
-        };
+        let needs_model = flow.agents.iter().any(|a| a.script.is_empty());
+        let (provider, key, model) = self.model(needs_model)?;
         let brains: Result<Vec<_>, _> =
-            flow.agents.iter().map(|spec| Brain::new(spec, provider, &key, model)).collect();
+            flow.agents.iter().map(|spec| Brain::new(spec, provider, &key, &model)).collect();
         let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Agent window."))?;
         let many = flow.agents.len() > 1;
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
             let url = crate::web_url(&spec.start).expect("checked when the flow was read");
             let id = self.open_agent_tab(spec.name.clone(), url.clone(), Arc::new([url]));
-            let task = runtime.spawn(agent::run(id, flow.name.clone(), spec.name, brain, proxy.clone()));
+            let job = Job { tab: id, flow: flow.name.clone(), name: spec.name, kit: Kit::Flow };
+            let task = runtime.spawn(agent::run(job, brain, proxy.clone()));
             if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
                 agent.task = Some(task.abort_handle());
             }
@@ -437,6 +439,113 @@ impl Browser {
         }
         self.shell.grid = many;
         Ok(())
+    }
+
+    /// The person's choice of model, with the key it needs.
+    fn model(&self, needed: bool) -> Result<(Provider, String, String), String> {
+        let provider = self.shell.provider;
+        #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+        let mut key = self.shell.key.trim().to_owned();
+        // Read only when a run needs it, because macOS may stop to ask the person.
+        #[cfg(target_os = "macos")]
+        if needed && provider == Provider::Claude && key.is_empty() && std::env::var_os("ANTHROPIC_API_KEY").is_none() {
+            key = crate::keychain::load()
+                .map_err(|e| format!("The saved key could not be read: {e}"))?
+                .unwrap_or_default();
+        }
+        let model = match provider {
+            Provider::Claude => self.shell.model.trim(),
+            Provider::Codex => self.shell.gpt_model.trim(),
+        };
+        Ok((provider, key, model.to_owned()))
+    }
+
+    /// The person said something in the chat, about the page in front.
+    fn teach(&mut self, text: &str, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        let page = self.active().and_then(|t| t.webview.url()).filter(|u| crate::web_url(u.as_str()).is_ok());
+        let Some(page) = page else {
+            self.shell.teach.agent_says("Open a website first.");
+            return;
+        };
+        let task = self.shell.teach.say(text, &page);
+        self.start_lesson(page, &task, runtime, proxy);
+    }
+
+    fn repeat_lesson(&mut self, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        let Some((start, task)) = self.shell.teach.again() else { return };
+        if self.start_lesson(start.clone(), &task, runtime, proxy)
+            && let Some(tab) = self.active()
+        {
+            tab.webview.load(start);
+        }
+    }
+
+    /// Puts the agent to work in the tab in front, which gets an agent's limits until it is done.
+    fn start_lesson(&mut self, page: Url, task: &str, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) -> bool {
+        let id = self.shell.active;
+        let busy = |t: &Tab| t.agent.as_ref().is_some_and(|a| !a.state.is_over());
+        if self.shell.teach.tab.is_some() || self.active().is_none_or(busy) {
+            self.shell.teach.agent_says("An agent is still working in this tab. Stop it first, or use another tab.");
+            return false;
+        }
+        let brain =
+            self.model(true).and_then(|(provider, key, model)| Brain::with(task, Kit::Teach, provider, &key, &model));
+        let brain = match brain {
+            Ok(brain) => brain,
+            Err(e) => {
+                self.shell.teach.agent_says(format!("{e}. Choose GPT, or add your key under Model."));
+                return false;
+            }
+        };
+        let name = "9Agent".to_owned();
+        let job = Job { tab: id, flow: self.shell.teach.name.clone(), name: name.clone(), kit: Kit::Teach };
+        let task = runtime.spawn(agent::run(job, brain, proxy.clone())).abort_handle();
+        let allow: crate::Allow = Arc::new([page]);
+        if let Some(tab) = self.tab(id) {
+            let webview = tab.webview.id();
+            tab.recorded = Some(vec![]);
+            tab.agent =
+                Some(AgentInfo { name, allow: allow.clone(), task: Some(task), log: vec![], state: State::Working });
+            self.inbox.agents.borrow_mut().insert(webview, allow);
+        }
+        self.shell.teach.tab = Some(id);
+        self.shell.chat.make_room();
+        true
+    }
+
+    fn collect_recorded(&mut self) {
+        let Some(id) = self.shell.teach.tab else { return };
+        if let Some(recorded) = self.tab(id).and_then(|t| t.recorded.as_mut()) {
+            let actions = std::mem::take(recorded);
+            self.shell.teach.did(actions);
+        }
+    }
+
+    /// Ends the lesson if its tab was closed, stopped or failed.
+    fn watch_lesson(&mut self) {
+        let Some(id) = self.shell.teach.tab else { return };
+        self.collect_recorded();
+        let why = match self.tab(id).map(|t| t.agent.as_ref().map(|a| &a.state)) {
+            Some(Some(State::Failed(e))) => format!("I could not go on: {e}"),
+            Some(Some(state)) if !state.is_over() => return,
+            _ => "Stopped. Tell me what to change, or run it again.".into(),
+        };
+        self.end_lesson(Err(why));
+    }
+
+    /// The tab is the person's own again.
+    fn end_lesson(&mut self, result: Result<String, String>) {
+        let Some(id) = self.shell.teach.tab else { return };
+        self.shell.teach.finish(result);
+        self.shell.chat.open = true;
+        if let Some(tab) = self.tab(id) {
+            tab.stop(State::Stopped);
+            tab.agent = None;
+            tab.recorded = None;
+            let webview = tab.webview.id();
+            self.inbox.agents.borrow_mut().remove(&webview);
+        }
+        self.window.request_redraw();
     }
 
     fn close(&mut self, id: u64) {
@@ -488,6 +597,14 @@ impl Browser {
             }
             Cmd::SaveMotion(path, motion) => {
                 self.shell.notice = flow::save_motion(&path, motion).err().map(|e| format!("Motion not saved: {e}"));
+            }
+            Cmd::Say(text) => self.teach(&text, runtime, proxy),
+            Cmd::RepeatLesson => self.repeat_lesson(runtime, proxy),
+            Cmd::SaveLesson => {
+                if let Err(e) = self.shell.teach.save(Path::new("flows")) {
+                    self.shell.teach.agent_says(format!("Not saved: {e}"));
+                }
+                self.shell.flows = flow::load_dir(Path::new("flows"));
             }
             Cmd::Run(flow) => self.run_flow_from_window(flow, runtime, proxy),
             Cmd::Answer(id, yes) => {
@@ -563,10 +680,12 @@ impl Browser {
     fn input(&mut self, event: WindowEvent) {
         let ppp = self.egui.egui_ctx.pixels_per_point();
         let page = self.page.map(|r| (DevicePoint::new(r.min.x * ppp, r.min.y * ppp), r));
+        let chat = &self.shell.chat;
         let over_page = |p: DevicePoint| {
-            page.is_some_and(|(min, r)| {
-                p.x >= 0. && p.y >= 0. && min.x + p.x < r.max.x * ppp && min.y + p.y < r.max.y * ppp
-            })
+            !page.is_some_and(|(min, _)| chat.has(egui::pos2((min.x + p.x) / ppp, (min.y + p.y) / ppp)))
+                && page.is_some_and(|(min, r)| {
+                    p.x >= 0. && p.y >= 0. && min.x + p.x < r.max.x * ppp && min.y + p.y < r.max.y * ppp
+                })
         };
         let webview = self.active().map(|t| t.webview.clone());
         match &event {

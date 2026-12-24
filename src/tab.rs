@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use servo::{
     Code, DevicePoint, InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, Location, Modifiers, MouseButton,
     MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, OffscreenRenderingContext, WebView, WheelDelta,
@@ -18,6 +18,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::Action;
+use crate::flow::ScriptStep;
 use crate::motion::Motion;
 
 const PAGE_JS: &str = include_str!("page.js");
@@ -73,6 +74,10 @@ pub enum State {
 }
 
 impl State {
+    pub fn is_over(&self) -> bool {
+        matches!(self, Self::Done(_) | Self::Failed(_) | Self::Stopped)
+    }
+
     /// For an agent outside 9Agent. Websites and models can shape the details, so those stay in the window.
     pub fn summary(&self) -> String {
         match self {
@@ -132,6 +137,8 @@ pub struct Tab {
     pub cursor: DevicePoint,
     pub clicked: Option<Instant>,
     pub motion: Motion,
+    /// What the agent did here, while the person is teaching it.
+    pub recorded: Option<Vec<ScriptStep>>,
     job: Option<Job>,
     script_no: u64,
     /// The next unused element number. Kept here because a page forgets it when the tab moves on.
@@ -142,7 +149,19 @@ impl Tab {
     pub fn new(id: u64, webview: WebView, ctx: Rc<OffscreenRenderingContext>) -> Self {
         let cursor = DevicePoint::new(80., 80.);
         let motion = Motion::default();
-        Self { id, webview, ctx, agent: None, cursor, clicked: None, motion, job: None, script_no: 0, next_ref: 1 }
+        Self {
+            id,
+            webview,
+            ctx,
+            agent: None,
+            cursor,
+            clicked: None,
+            motion,
+            recorded: None,
+            job: None,
+            script_no: 0,
+            next_ref: 1,
+        }
     }
 
     pub fn title(&self) -> String {
@@ -184,6 +203,13 @@ impl Tab {
             Action::Scroll { down } => format!("Scrolls {}", if *down { "down" } else { "up" }),
             Action::Ask(request) => format!("Asks you: {request}"),
         });
+        match &action {
+            Action::Navigate(url) => self.record("navigate", None, json!({"url": url.as_str()})),
+            Action::Scroll { down } => {
+                self.record("scroll", None, json!({"direction": if *down { "down" } else { "up" }}));
+            }
+            _ => {}
+        }
         let phase = match &action {
             Action::Read { .. } => Phase::Settle { since: now },
             Action::Click { .. } | Action::Type { .. } => Phase::Locate,
@@ -426,6 +452,13 @@ impl Tab {
                 return self.finish(Err("The element changed before the click. Call read_page.".into()));
             }
             if (to - *at).length() <= STILL * scale {
+                match &job.action {
+                    Action::Type { text, submit, .. } => {
+                        let input = json!({"text": text, "submit": submit});
+                        self.record("type_text", Some(label), input);
+                    }
+                    _ => self.record("click", Some(label), json!({})),
+                }
                 let now = Instant::now();
                 if let Some(job) = &mut self.job {
                     job.phase = Phase::Press { until: now + self.motion.press() };
@@ -520,6 +553,12 @@ impl Tab {
         }
     }
 
+    fn record(&mut self, tool: &str, label: Option<String>, input: Value) {
+        if let (Some(recorded), Value::Object(input)) = (&mut self.recorded, input) {
+            recorded.push(ScriptStep { tool: tool.into(), label, input });
+        }
+    }
+
     fn set_state(&mut self, state: State) {
         if let Some(agent) = &mut self.agent {
             agent.state = state;
@@ -575,7 +614,6 @@ fn describe(page: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn steps_with_consequences_need_a_yes() {

@@ -215,7 +215,7 @@ fn tools() -> Vec<Tool> {
         ),
     ];
     // The caller keeps its own notes and files, so it needs no save_report.
-    for (name, about, mut schema) in agent::tools().into_iter().filter(|t| t.0 != "save_report") {
+    for (name, about, mut schema) in agent::tools(agent::Kit::Flow).into_iter().filter(|t| t.0 != "save_report") {
         schema["properties"]["tab"] = tab.clone();
         if let Some(required) = schema["required"].as_array_mut() {
             required.insert(0, "tab".into());

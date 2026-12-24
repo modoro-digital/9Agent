@@ -10,20 +10,22 @@ use egui::{
 use servo::{LoadStatus, RenderingContext};
 
 use crate::agent::Provider;
+use crate::chat::{self, Chat};
 use crate::flow::Flow;
 use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::tab::{State, Tab};
+use crate::teach::Teach;
 
 // Violet to blue, on a near-black navy.
-const BG: Color32 = Color32::from_rgb(13, 12, 34);
-const PANEL: Color32 = Color32::from_rgb(22, 20, 54);
-const RAISED: Color32 = Color32::from_rgb(40, 36, 92);
-const VIOLET: Color32 = Color32::from_rgb(124, 92, 255);
-const BLUE: Color32 = Color32::from_rgb(64, 132, 255);
-const TEXT: Color32 = Color32::from_rgb(232, 232, 250);
-const MUTED: Color32 = Color32::from_rgb(160, 158, 200);
-const WARN: Color32 = Color32::from_rgb(255, 196, 92);
-const GOOD: Color32 = Color32::from_rgb(92, 224, 170);
+pub const BG: Color32 = Color32::from_rgb(13, 12, 34);
+pub const PANEL: Color32 = Color32::from_rgb(22, 20, 54);
+pub const RAISED: Color32 = Color32::from_rgb(40, 36, 92);
+pub const VIOLET: Color32 = Color32::from_rgb(124, 92, 255);
+pub const BLUE: Color32 = Color32::from_rgb(64, 132, 255);
+pub const TEXT: Color32 = Color32::from_rgb(232, 232, 250);
+pub const MUTED: Color32 = Color32::from_rgb(160, 158, 200);
+pub const WARN: Color32 = Color32::from_rgb(255, 196, 92);
+pub const GOOD: Color32 = Color32::from_rgb(92, 224, 170);
 const BAD: Color32 = Color32::from_rgb(255, 122, 140);
 /// Told apart by hue, all within violet to cyan.
 const AGENTS: [Color32; 5] =
@@ -38,6 +40,10 @@ pub enum Cmd {
     Select(u64),
     Close(u64),
     Run(Flow),
+    /// To the agent in the chat, about the page in front.
+    Say(String),
+    RepeatLesson,
+    SaveLesson,
     SaveMotion(PathBuf, Motion),
     #[cfg(target_os = "macos")]
     SaveKey,
@@ -64,6 +70,8 @@ pub struct Shell {
     pub gpt_model: String,
     pub flows: Vec<(PathBuf, Result<Flow, String>)>,
     pub notice: Option<String>,
+    pub teach: Teach,
+    pub chat: Chat,
     pub cmds: Vec<Cmd>,
 }
 
@@ -107,6 +115,7 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
     Panel::right("agents").exact_size(300.).frame(bar).show_inside(ui, |ui| agent_panel(ui, shell, tabs));
 
     let area = ui.available_rect_before_wrap();
+    chat::draw(ui, shell, tabs, area);
     if !shell.grid {
         if let Some((ix, tab)) = tabs.iter().enumerate().find(|(_, t)| t.id == shell.active) {
             page(ui, tab, ix, area);
@@ -383,7 +392,7 @@ fn cursor(ui: &Ui, at: Pos2, color: Color32, name: &str, click: Option<f32>) {
     p.galley(label.min + Vec2::new(7., 3.), text, Color32::WHITE);
 }
 
-fn short(text: &str, max: usize) -> String {
+pub fn short(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }

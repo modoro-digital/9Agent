@@ -15,6 +15,8 @@ cargo run -- --run flows/demo.toml   # three scripted agents, no API key needed
 cargo run                            # the browser; run flows from the panel on the right
 ```
 
+- **Teach by chat:** open a website and click the round **9** bubble. Say what to do in your own words and language; the agent shows each step on the page. Press Fix on a step that is wrong and say what to change, then save it all as a flow. A saved step keeps what you asked, your corrections and what was clicked. Drag the bubble to the left or right edge, or open the chat in full size.
+- **Showing is doing:** while you teach, the agent acts on the real site. It still asks before clicks such as buy or send.
 - **Flows** are files in `flows/`: a start page and steps in plain words for each agent. Agents in one flow work at the same time, each in its own tab with its own cursor.
 - **Reports** are saved as Markdown in `reports/`.
 - **Model:** choose GPT or Claude under "Run on". GPT uses your ChatGPT plan through the [Codex CLI](https://developers.openai.com/codex/cli): install it and sign in with `codex login`, no API key needed. Claude uses your API key: enter it under Model, where you can also save it in the macOS Keychain, or set `ANTHROPIC_API_KEY`, and each run is billed to your account. Either way, the pages an agent reads are sent to the model.

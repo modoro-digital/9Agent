@@ -5,10 +5,10 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use servo::DevicePoint;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Style {
     /// Easy to follow: curved moves that slow down near the target, readable typing, a pause between steps.
@@ -31,7 +31,7 @@ impl Style {
 pub const SPEED_MIN: f32 = 0.5;
 pub const SPEED_MAX: f32 = 3.;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Motion {
     pub style: Style,

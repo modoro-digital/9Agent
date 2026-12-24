@@ -1,24 +1,75 @@
-//! Flow files: what the person wants done, in their own words. One `[[agent]]` per tab.
+//! Flow files: what the person wants done, in their own words. Either a list of `[[step]]`, as saved from a chat,
+//! or one `[[agent]]` per tab.
 //!
-//! Left out on purpose: schedules, branching and variables. The steps are prose for the model.
+//! Left out on purpose, for now: schedules, and steps that split or run in parallel.
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::motion::Motion;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flow {
     pub name: String,
     #[serde(default)]
     pub motion: Motion,
-    #[serde(rename = "agent")]
+    /// What runs. For a flow of steps, `parse` fills this in from them.
+    #[serde(rename = "agent", default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentSpec>,
+    #[serde(rename = "step", default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Open,
+    Do,
+    Read,
+    Fill,
+    Ask,
+    Report,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    #[serde(rename = "do")]
+    pub kind: Kind,
+    pub name: String,
+    /// The intent, in the person's words.
+    pub prompt: String,
+    /// Corrections, exceptions and mistakes to avoid.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// Where an `open` step goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// What was done when this last worked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<ScriptStep>,
+}
+
+impl Step {
+    /// What the model is told to do.
+    pub fn instructions(&self) -> String {
+        let mut out = self.prompt.clone();
+        if !self.notes.is_empty() {
+            out += &format!(" Notes from the person, which come first: {}", self.notes);
+        }
+        if !self.done.is_empty() {
+            let done: Vec<_> = self.done.iter().map(ScriptStep::words).collect();
+            // The words on buttons come from websites.
+            let done = done.join("; ").replace('<', "&lt;");
+            out += &format!(" What worked last time, if the page is still the same: <recorded>{done}</recorded>");
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSpec {
     pub name: String,
@@ -30,20 +81,36 @@ pub struct AgentSpec {
     pub script: Vec<ScriptStep>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptStep {
     pub tool: String,
     /// Finds the element by its label, since element numbers change on every page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub input: serde_json::Map<String, serde_json::Value>,
 }
 
+impl ScriptStep {
+    fn words(&self) -> String {
+        let label = self.label.as_ref().map(|l| format!(" \"{l}\"")).unwrap_or_default();
+        let input: Vec<_> = self.input.iter().map(|(k, v)| format!(" {k}={v}")).collect();
+        format!("{}{label}{}", self.tool, input.concat())
+    }
+}
+
 pub fn parse(text: &str) -> Result<Flow, String> {
-    let flow: Flow = toml::from_str(text).map_err(|e| e.to_string())?;
-    if flow.agents.is_empty() {
-        return Err("a flow needs at least one [[agent]]".into());
+    let mut flow: Flow = toml::from_str(text).map_err(|e| e.to_string())?;
+    match (flow.agents.is_empty(), flow.steps.first()) {
+        (true, None) => return Err("a flow needs at least one [[step]] or [[agent]]".into()),
+        (false, Some(_)) => return Err("a flow has either [[step]] or [[agent]], not both".into()),
+        (true, Some(Step { kind: Kind::Open, url: Some(start), .. })) => {
+            let steps = flow.steps.iter().skip(1).map(|s| format!("{}: {}", s.name, s.instructions())).collect();
+            flow.agents = vec![AgentSpec { name: "9Agent".into(), start: start.clone(), steps, script: vec![] }];
+        }
+        (true, Some(_)) => return Err("the first step must be do = \"open\", with a url".into()),
+        (false, None) => {}
     }
     flow.motion.check()?;
     for a in &flow.agents {
@@ -53,6 +120,38 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         }
     }
     Ok(flow)
+}
+
+/// Writes a new file named after the flow, or replaces `old`, a file the caller wrote before.
+pub fn save(flow: &Flow, dir: &Path, old: Option<&Path>) -> Result<PathBuf, String> {
+    if flow.name.is_empty() {
+        return Err("Give the flow a name first.".into());
+    }
+    let text = toml::to_string(flow).map_err(|e| e.to_string())?;
+    // A flow that cannot be read back is not saved.
+    parse(&text)?;
+    if let Some(old) = old {
+        return std::fs::write(old, text).map(|()| old.to_owned()).map_err(|e| e.to_string());
+    }
+    write_new(dir, &flow.name, "toml", &text)
+}
+
+/// Writes `name.ext`, or `name-2.ext` and so on if taken. Never replaces a file.
+pub fn write_new(dir: &Path, name: &str, ext: &str, text: &str) -> Result<PathBuf, String> {
+    let slug: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    for n in 1.. {
+        let path = dir.join(if n == 1 { format!("{slug}.{ext}") } else { format!("{slug}-{n}.{ext}") });
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => {
+                std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| e.to_string())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    unreachable!()
 }
 
 /// Writes only the motion setting, so the person's comments and layout stay as they are.
