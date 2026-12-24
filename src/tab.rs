@@ -96,6 +96,8 @@ impl State {
 
 pub struct AgentInfo {
     pub name: String,
+    /// Which run works here. 0 for an agent outside 9Agent.
+    pub run: u64,
     /// The only local sites it may open: the page its flow starts on, or those the person allowed for MCP.
     pub allow: crate::Allow,
     /// `None` for an agent outside 9Agent that works this tab over MCP.
@@ -184,6 +186,8 @@ impl Tab {
         proxy: &EventLoopProxy<AppEvent>,
     ) {
         let refusal = match (&self.job, self.agent.as_ref().map(|a| &a.state)) {
+            // Without an agent, the tab is the person's own again.
+            (_, None) => Some("This run has ended. Do not continue."),
             (_, Some(State::Stopped)) => Some("The person stopped this agent. Do not continue."),
             (Some(job), _) if !job.reply.is_closed() => Some("This tab is still busy with another step."),
             _ => None,

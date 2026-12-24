@@ -94,3 +94,6 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   not reach the page, and Allow once, Don't allow and Stop work. Stop ended Codex. Typing by hand was not tested.
 - Known gaps in teaching: recorded actions guide the model but are not replayed without it, and removing a step does not
   show the later steps again.
+- 2026-12-24: Fourth review. A correction is saved in the person's own words, never the model's; earlier chat goes to the
+  model as JSON, so quoted website text cannot pose as the person; messages from a run that has ended are dropped, so a
+  stopped agent cannot act in a tab that is the person's again. The person sees each step's wording before saving.

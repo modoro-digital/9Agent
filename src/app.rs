@@ -96,6 +96,8 @@ struct Browser {
     inbox: Rc<Inbox>,
     shell: Shell,
     next_id: u64,
+    /// Runs started so far.
+    runs: u64,
     page_size: PhysicalSize<u32>,
     /// The active page, in points; `None` while the grid shows.
     page: Option<egui::Rect>,
@@ -194,7 +196,12 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(tab) => tab.start(action, reply, &self.proxy),
                 None => drop(reply.send(Err(NO_TAB.into()))),
             },
-            AppEvent::Agent(id, msg) => {
+            AppEvent::Agent(id, run, msg) => {
+                let live = |t: &Tab| t.agent.as_ref().is_some_and(|a| a.run == run && !a.state.is_over());
+                // Dropping the message also drops its reply, which ends the late agent's step.
+                if !b.tab(id).is_some_and(|t| live(t)) {
+                    return;
+                }
                 b.collect_recorded();
                 let teaching = b.shell.teach.tab == Some(id);
                 let lost = teaching && !b.shell.teach.in_step();
@@ -325,6 +332,7 @@ impl Browser {
             inbox: Rc::default(),
             shell,
             next_id: 1,
+            runs: 0,
             page_size: window.inner_size(),
             window,
             page: None,
@@ -395,11 +403,17 @@ impl Browser {
         }
     }
 
+    fn new_run(&mut self) -> u64 {
+        self.runs += 1;
+        self.runs
+    }
+
     fn open_agent_tab(&mut self, name: String, url: Url, allow: crate::Allow) -> u64 {
         let id = self.open_tab(url);
         if let Some(tab) = self.tab(id) {
             let webview = tab.webview.id();
-            tab.agent = Some(AgentInfo { name, allow: allow.clone(), task: None, log: vec![], state: State::Working });
+            tab.agent =
+                Some(AgentInfo { name, run: 0, allow: allow.clone(), task: None, log: vec![], state: State::Working });
             self.inbox.agents.borrow_mut().insert(webview, allow);
         }
         id
@@ -428,9 +442,11 @@ impl Browser {
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
             let url = crate::web_url(&spec.start).expect("checked when the flow was read");
             let id = self.open_agent_tab(spec.name.clone(), url.clone(), Arc::new([url]));
-            let job = Job { tab: id, flow: flow.name.clone(), name: spec.name, kit: Kit::Flow };
+            let run = self.new_run();
+            let job = Job { tab: id, run, flow: flow.name.clone(), name: spec.name, kit: Kit::Flow };
             let task = runtime.spawn(agent::run(job, brain, proxy.clone()));
             if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
+                agent.run = run;
                 agent.task = Some(task.abort_handle());
             }
             if let Some(tab) = self.tab(id) {
@@ -498,14 +514,21 @@ impl Browser {
             }
         };
         let name = "9Agent".to_owned();
-        let job = Job { tab: id, flow: self.shell.teach.name.clone(), name: name.clone(), kit: Kit::Teach };
+        let run = self.new_run();
+        let job = Job { tab: id, run, flow: self.shell.teach.name.clone(), name: name.clone(), kit: Kit::Teach };
         let task = runtime.spawn(agent::run(job, brain, proxy.clone())).abort_handle();
         let allow: crate::Allow = Arc::new([page]);
         if let Some(tab) = self.tab(id) {
             let webview = tab.webview.id();
             tab.recorded = Some(vec![]);
-            tab.agent =
-                Some(AgentInfo { name, allow: allow.clone(), task: Some(task), log: vec![], state: State::Working });
+            tab.agent = Some(AgentInfo {
+                name,
+                run,
+                allow: allow.clone(),
+                task: Some(task),
+                log: vec![],
+                state: State::Working,
+            });
             self.inbox.agents.borrow_mut().insert(webview, allow);
         }
         self.shell.teach.tab = Some(id);

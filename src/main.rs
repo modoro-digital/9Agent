@@ -36,7 +36,8 @@ pub enum AppEvent {
     Wake,
     /// A page script answered: tab, request number, JSON or error.
     Script(u64, u64, Result<String, String>),
-    Agent(u64, agent::Msg),
+    /// Tab, run, message. Late messages of a run that has ended are dropped.
+    Agent(u64, u64, agent::Msg),
     // From an agent outside 9Agent, over MCP.
     OpenTab {
         name: String,
