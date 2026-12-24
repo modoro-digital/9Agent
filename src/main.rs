@@ -50,6 +50,7 @@ mod limits;
 #[cfg(target_os = "macos")]
 mod login;
 mod mcp;
+mod memory;
 mod motion;
 mod pace;
 mod profile;

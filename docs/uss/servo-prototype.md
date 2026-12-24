@@ -214,3 +214,26 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - 2026-12-25: Another source when one is blocked needs no feature of its own: mark the step "may fail" and split on what the
   page shows. Web Bot Auth, which lets sites recognise an honest bot by its signature, waits for the owner: it needs a domain
   that publishes 9Flow's public key.
+- 2026-12-25: Less memory (`memory.rs`). The same five pages in the same order, two measurements each, by the memory column of
+  `top`, which gave the old app 885 MB where `footprint` had said 899.
+
+  | Pages open | 9Flow before | 9Flow now | Chrome |
+  | --- | --- | --- | --- |
+  | none | 63 MB | 67 MB | 219 to 262 MB |
+  | Books to Scrape | 166 MB | 180 MB | 256 to 300 MB |
+  | and a long Wikipedia article | 602 MB | 436 MB | 369 to 411 MB |
+  | and Hacker News | 652 MB | 484 MB | 366 to 403 MB |
+  | and BBC News | 672 MB | 524 to 531 MB | 387 to 405 MB |
+  | and GitHub | 885 MB | 732 to 739 MB | 532 to 534 MB |
+
+  - About 190 MB had been freed by the pages and stayed with 9Flow. macOS's call to give it back frees nothing with its new
+    allocator, so Servo's option for jemalloc is on, and it is told to give memory back 2 s after a page has loaded or closed.
+  - A tab of a scheduled flow closes when the flow has worked and nobody looks at it. After such a run 9Flow held 331 MiB with
+    no tab open. It does not go back to 67 MB: Servo keeps part of what closed pages used.
+  - Tried without effect: a stricter garbage collector for scripts, fewer layout threads, a smaller cache of downloads.
+  - What is left needs a change in Servo: every tab has a renderer of its own with its own buffers, about 330 MB for five tabs,
+    where Chrome has one for all of them. Smaller tabs save 90 MB but would show sites their phone layout.
+- 2026-12-25: Fourteenth review. An input cannot reach the site through an address such as `https:/{City}`; an agent cannot
+  schedule a flow that may do more than itself; reports and learned fields reach agents marked as text from a website. Not
+  changed: agents are let in by the name they give. They run as the same user of the computer, who can change 9Flow's files
+  anyway, so the question informs the person and is no wall.

@@ -263,7 +263,7 @@ impl Server {
         )?;
         let now = act(&self.proxy, tab, Action::Take(take.clone())).await?;
         self.lesson(tab, Lesson::Take(take)).await?;
-        Ok(format!("Learned. From now on this step reads: {now}"))
+        Ok(format!("Learned. From now on this step reads:\n{}", quoted(&now)))
     }
 
     async fn save_flow(&self, tab: u64, name: &str, plain_report: bool, only_changes: bool) -> Result<String, String> {
@@ -294,7 +294,7 @@ impl Server {
             flow.values.insert(input.clone(), value.as_str().ok_or("Inputs must be text")?.to_owned());
         }
         // A flow's start page is trusted when the person runs it. Here another agent does.
-        for spec in &flow.agents {
+        for spec in &share::filled(flow.clone())?.agents {
             self.check(&crate::web_url(&spec.start)?)?;
         }
         let by = self.who();
@@ -354,6 +354,10 @@ impl Server {
         next.check()?;
         if !passed(&flow) {
             return Err("Test it first: run_flow must have worked once since its last change.".into());
+        }
+        // By itself it runs with its own permissions, not with this agent's.
+        if flow.permissions.clone().within(&self.limits.permissions)? != flow.permissions {
+            return Err("This flow may do more than this agent. Limit its access and sites to those first.".into());
         }
         // Unattended, it may open what it opened in the test, so a local start page needs the same permission.
         for spec in &share::filled(flow)?.agents {
@@ -455,7 +459,12 @@ fn earlier(flow: Option<&str>) -> Result<Vec<Value>, String> {
 fn with_report(run: &mut Value) {
     let Some(text) = run["report"].as_str().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
     let short: String = text.chars().take(REPORT_MAX).collect();
-    run["report_text"] = short.into();
+    run["report_text"] = quoted(&short).into();
+}
+
+/// Marked as what a website says, as `read_page` does, so that an agent does not take it for an order.
+fn quoted(text: &str) -> String {
+    format!("<page>\n{}\n</page>", text.replace('<', "&lt;"))
 }
 
 fn send(proxy: &Proxy, event: AppEvent) -> Result<(), String> {

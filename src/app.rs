@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use chrono::Local;
@@ -14,9 +15,9 @@ use euclid::Scale;
 use serde_json::{Value, json};
 use servo::{
     ClipboardAction, CompositionEvent, CompositionState, CreateNewWebViewRequest, DevicePoint, ImeEvent, InputEvent,
-    Key, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, NavigationRequest,
-    Preferences, RenderingContext, Servo, ServoBuilder, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
-    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+    Key, LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey,
+    NavigationRequest, Preferences, RenderingContext, Servo, ServoBuilder, WebResourceLoad, WebResourceResponse,
+    WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use tokio::runtime::Handle;
 use url::Url;
@@ -41,6 +42,7 @@ use crate::flow::{self, Flow};
 use crate::guard;
 use crate::history;
 use crate::limits::{self, Limits};
+use crate::memory;
 use crate::pace::Pace;
 use crate::profile::{self, Profile};
 use crate::proof::Proof;
@@ -80,9 +82,31 @@ struct Inbox {
     agents: RefCell<HashMap<WebViewId, limits::Shared>>,
     opened: guard::Opened,
     blocklist: Blocklist,
+    /// See `memory.rs`.
+    tidy: Tidy,
+}
+
+struct Tidy(Sender<()>);
+
+impl Default for Tidy {
+    fn default() -> Self {
+        Self(memory::start())
+    }
+}
+
+impl Tidy {
+    fn soon(&self) {
+        // Its thread ends only with this.
+        let _ = self.0.send(());
+    }
 }
 
 impl WebViewDelegate for Inbox {
+    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        if status == LoadStatus::Complete {
+            self.tidy.soon();
+        }
+    }
     fn notify_new_frame_ready(&self, webview: WebView) {
         self.repaint.borrow_mut().push(webview);
     }
@@ -741,8 +765,14 @@ impl Browser {
         if run.as_ref().is_some_and(|r| r.by == SCHEDULE && r.error.is_some()) {
             self.show_problem(id);
         }
+        let scheduled = run.as_ref().is_some_and(|r| r.by == SCHEDULE);
         if let Some(run) = run {
             self.write_down(run);
+        }
+        // Its report is saved and a page takes a lot of memory, so nothing stays open that nobody looks at.
+        let seen = self.hidden_since.is_none() && (self.shell.grid || self.shell.active == id);
+        if worked && scheduled && !seen {
+            self.close(id);
         }
     }
 
@@ -1375,6 +1405,7 @@ impl Browser {
             tab.stop(State::Stopped);
         }
         self.tabs.retain(|t| t.id != id);
+        self.inbox.tidy.soon();
         match self.tabs.last().map(|t| t.id) {
             None => drop(self.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
             Some(last) if self.shell.active == id => self.select(last),

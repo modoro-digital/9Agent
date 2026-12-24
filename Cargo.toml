@@ -59,6 +59,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["blo
 [dev-dependencies]
 anthropic = { version = "0.5", features = ["test-util"] }
 
+[target.'cfg(not(windows))'.dependencies]
+# Turns on the allocator Servo has built in for this. macOS's own keeps what pages have freed.
+servo-allocator = { version = "=0.9.0", features = ["use-jemalloc"] }
+# To tell it to give free memory back after each page. Already part of the build through the line above.
+tikv-jemalloc-sys = "0.6"
+
 [profile.release]
 strip = true
 
