@@ -8,12 +8,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::approvals::Approvals;
 use crate::limits::{Limits, Permissions};
 use crate::motion::Motion;
 use crate::sends::Place;
+
+/// Which flows agents outside 9Flow made. Beside the flows, since a file could claim anything.
+const MAKERS: &str = "makers.toml";
+const MAKER: &str = "made by";
+const CHANGED: &str = "changed";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +48,12 @@ pub struct Flow {
     /// The person's answers, by input.
     #[serde(skip)]
     pub values: BTreeMap<String, String>,
+    /// The agent outside 9Flow that made it, if it was not the person.
+    #[serde(skip)]
+    pub maker: Option<String>,
+    /// When an agent outside last changed it.
+    #[serde(skip)]
+    pub changed: Option<DateTime<Local>>,
 }
 
 impl Flow {
@@ -273,7 +285,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         (false, None) => {}
     }
     flow.motion.check()?;
-    flow.inputs.iter().try_for_each(|i| crate::share::check_name(i))?;
+    crate::share::check_inputs(&flow)?;
     flow.permissions.check()?;
     for a in &flow.agents {
         let start = crate::web_url(&a.start).map_err(|e| format!("agent \"{}\": {e}", a.name))?;
@@ -312,7 +324,13 @@ fn forget(home: &Path, path: &Path) -> Result<(), String> {
     crate::approvals::forget(home, path)?;
     crate::schedule::forget(home, path)?;
     crate::sends::forget(home, path)?;
-    crate::share::forget(home, path)
+    crate::share::forget(home, path)?;
+    crate::beside::forget::<String>(home, MAKERS, path)
+}
+
+pub fn set_maker(home: &Path, path: &Path, who: &str) -> Result<(), String> {
+    crate::beside::save(home, MAKERS, path, MAKER, Some(who.to_owned()))?;
+    crate::beside::save(home, MAKERS, path, CHANGED, Some(Local::now().to_rfc3339()))
 }
 
 /// Adds a step at the end that sends the report, and returns its name.
@@ -474,6 +492,9 @@ pub fn load(path: &Path) -> Result<Flow, String> {
     let mut flow = parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
     flow.approvals = crate::approvals::load(Path::new(""), path);
     flow.path = Some(path.to_owned());
+    let mut made = crate::beside::load::<String>(Path::new(""), MAKERS, path);
+    flow.maker = made.remove(MAKER);
+    flow.changed = made.remove(CHANGED).and_then(|t| t.parse().ok());
     if !flow.inputs.is_empty() {
         flow.values = crate::share::load_inputs(Path::new(""), path);
     }

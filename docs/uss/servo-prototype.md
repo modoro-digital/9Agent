@@ -175,3 +175,11 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Not tested: macOS's own file windows and dragging a file onto the window, since the screen was locked.
 - 2026-12-25: Twelfth review. An agent that may only read cannot start a flow that sends. Website text cannot become a formula in
   a spreadsheet row, nor a link or a mention in Slack.
+- 2026-12-25: Agents outside work in the running 9Flow (`door.rs`, `mcp.rs`, `cli.rs`), over MCP or from a terminal, and can do
+  the whole cycle. This replaces the separate window that `9flow mcp` opened before.
+  - From a terminal: a flow was shown in two steps, saved, refused for the schedule before its test, tested (2 s, no AI,
+    0 tokens), scheduled, repaired, taken off its schedule by that, and refused again until the next test.
+  - Over MCP: two tabs at once and a flow; the tabs closed when the agent left.
+  - The question to let an agent in appeared, and a click answered it.
+- 2026-12-25: Thirteenth review. An input cannot stand for a site; the preview of a shared flow lists every action; adding a
+  flow drops an old schedule from memory too, not only from the file.

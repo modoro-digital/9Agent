@@ -1,6 +1,7 @@
 //! The window: owns Servo and the tabs, and routes input, drawing and agent requests.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use egui_glow::EguiGlow;
 use euclid::Scale;
+use serde_json::{Value, json};
 use servo::{
     ClipboardAction, CompositionEvent, CompositionState, CreateNewWebViewRequest, DevicePoint, ImeEvent, InputEvent,
     Key, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, NavigationRequest,
@@ -40,10 +42,11 @@ use crate::replay;
 use crate::schedule;
 use crate::send_ui;
 use crate::sends;
-use crate::settings;
+use crate::settings::{self, Settings};
 use crate::share;
 use crate::share_ui;
 use crate::tab::{AgentInfo, State, Tab, press_key};
+use crate::teach::{self, Lesson, Teach};
 use crate::ui::{self, Cmd, Shell};
 use crate::{AppEvent, Start, Waker};
 
@@ -124,6 +127,8 @@ impl WebViewDelegate for Inbox {
 }
 
 struct Browser {
+    /// The flows agents outside are showing, by tab.
+    lessons: BTreeMap<u64, Teach>,
     // Dropped in this order: pages before the engine, the engine before its window.
     tabs: Vec<Tab>,
     egui: EguiGlow,
@@ -183,7 +188,7 @@ impl ApplicationHandler<AppEvent> for App {
         let mut browser = Browser::open(event_loop, &self.proxy, &self.runtime, &self.start);
         match std::mem::replace(&mut self.start, Start::Home) {
             Start::Flow(flow) => browser.run_flow_from_window(*flow, &self.runtime, &self.proxy),
-            Start::Mcp | Start::Background => {}
+            Start::Background => {}
             Start::Home => drop(browser.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
         }
         self.browser = Some(browser);
@@ -213,24 +218,41 @@ impl ApplicationHandler<AppEvent> for App {
                     Err(format!("{TABS_MAX} tabs are open already. Close one first."))
                 } else {
                     let id = b.open_agent_tab(name, url, limits);
+                    if let Some(tab) = b.tab(id) {
+                        // In case it shows a flow here.
+                        tab.recorded = Some(vec![]);
+                    }
                     b.shell.grid = b.tabs.len() > 1;
+                    b.show_agents();
                     Ok(id)
                 };
                 let _ = reply.send(result);
             }
-            AppEvent::RunFlow(flow, reply) => {
-                let names: Vec<_> = flow.agents.iter().map(|a| a.name.clone()).collect();
-                let result = b.run_flow(flow, "agent", &self.runtime, &self.proxy).map(|()| names.join(", "));
-                let _ = reply.send(result);
+            AppEvent::RunFlow { flow, by, reply } => {
+                let _ = reply.send(b.run_flow(*flow, &by, &self.runtime, &self.proxy));
+                b.show_agents();
             }
-            AppEvent::FlowStatus(reply) => {
-                let lines = b.tabs.iter().filter_map(|t| {
-                    let agent = t.agent.as_ref().filter(|a| a.task.is_some())?;
-                    let cost = agent.cost.as_ref().map(|c| format!(" ({c})")).unwrap_or_default();
-                    Some(format!("{}: {}{cost}", agent.name, agent.state.summary()))
-                });
-                let _ = reply.send(lines.collect::<Vec<_>>().join("\n"));
+            AppEvent::RunState { tabs, reply } => drop(reply.send(b.run_state(tabs))),
+            AppEvent::Lesson { tab, what, reply } => drop(reply.send(b.lesson(tab, what))),
+            AppEvent::Taught { tab, reply } => {
+                b.collect_lesson(tab);
+                let lesson = b.lessons.get(&tab).filter(|l| !l.steps.is_empty());
+                let taught = lesson.ok_or("No steps were shown in this tab. Call begin_step first.".to_owned());
+                let _ = reply.send(taught.and_then(|l| Ok((l.flow()?, l.file()))));
             }
+            AppEvent::Ask(question) => {
+                b.shell.questions.push(question);
+                b.show(false);
+                b.window.request_user_attention(Some(UserAttentionType::Informational));
+                if !b.window.has_focus() {
+                    notify("An agent asks for your permission in 9Flow.");
+                }
+            }
+            AppEvent::AgentsAlways => {
+                let settings = Settings { agents_always: true, ..b.shell.settings.clone() };
+                b.command(Cmd::SaveSettingsOfApp(settings), &self.runtime, &self.proxy);
+            }
+            AppEvent::FlowsChanged => b.reload(),
             AppEvent::ListTabs(reply) => {
                 let tabs = b.tabs.iter().filter_map(|t| {
                     let agent = t.agent.as_ref().filter(|a| a.task.is_none())?;
@@ -242,6 +264,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::CloseTab { tab, reply } => {
                 let result = if b.outside_tab(tab).is_some() {
                     b.close(tab);
+                    b.lessons.remove(&tab);
                     Ok("Closed".into())
                 } else {
                     Err(NO_TAB.into())
@@ -286,7 +309,7 @@ impl ApplicationHandler<AppEvent> for App {
                             Ok(()) => format!("Remembered step {at} for next time"),
                             Err(e) => format!("Step {at} was not remembered: {e}"),
                         });
-                        b.shell.flows = flow::load_dir(Path::new("flows"));
+                        b.reload();
                     }
                     Msg::Used(used) => {
                         if let Some(agent) = &mut tab.agent {
@@ -381,8 +404,6 @@ impl ApplicationHandler<AppEvent> for App {
 
 impl Browser {
     fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, runtime: &Handle, start: &Start) -> Self {
-        // Not if an agent outside started it.
-        let own = !matches!(start, Start::Mcp);
         let hidden = matches!(start, Start::Background);
         let window = event_loop
             .create_window(
@@ -422,8 +443,7 @@ impl Browser {
         let home = Path::new("");
         let mut problems: Vec<String> = notice.into_iter().collect();
         let mut take = |problem: String| problems.push(problem);
-        // An agent outside may start 9Flow in a folder somebody else filled, so nothing there runs or is trusted by itself.
-        let profile = if own { profile::open(home) } else { Ok(None) }.unwrap_or_else(|e| {
+        let profile = profile::open(home).unwrap_or_else(|e| {
             take(format!("Sign-ins are not kept: {e}"));
             None
         });
@@ -433,7 +453,6 @@ impl Browser {
                 take(format!("No flow runs by itself: {e}"));
                 Default::default()
             }),
-            None if !own => Default::default(),
             None => {
                 take("Another 9Flow window is open. Sign-ins and schedules work only there.".into());
                 Default::default()
@@ -451,13 +470,22 @@ impl Browser {
             settings.claude_model = MODEL.into();
         }
         #[cfg(target_os = "macos")]
-        let background = own.then(|| Background::start(proxy)).transpose().unwrap_or_else(|e| {
+        let background = Background::start(proxy).map(Some).unwrap_or_else(|e| {
             take(format!("No icon in the menu bar: {e}"));
             None
         });
         #[cfg(target_os = "macos")]
-        if own && let Err(e) = crate::login::refresh() {
+        if let Err(e) = crate::login::refresh() {
             take(format!("9Flow may not start at login: {e}"));
+        }
+        #[cfg(unix)]
+        if profile.is_some() {
+            let door = crate::door::listen(proxy.clone());
+            runtime.spawn(async move {
+                if let Err(e) = door.await {
+                    eprintln!("Agents outside 9Flow cannot come in: {e}");
+                }
+            });
         }
         let opts = servo::Opts { config_dir: profile.as_ref().map(|p| p.dir.clone()), ..Default::default() };
         let servo = ServoBuilder::default().opts(opts).preferences(preferences).event_loop_waker(waker).build();
@@ -482,6 +510,7 @@ impl Browser {
             notice: (!problems.is_empty()).then(|| problems.join(" ")),
             send: Default::default(),
             desk: Default::default(),
+            questions: vec![],
             teach: Default::default(),
             chat: Default::default(),
             cmds: vec![],
@@ -497,6 +526,7 @@ impl Browser {
             next_id: 1,
             runs: 0,
             due_check: Instant::now(),
+            lessons: Default::default(),
             hidden_since: hidden.then(Instant::now),
             drawn: Instant::now(),
             #[cfg(target_os = "macos")]
@@ -776,6 +806,82 @@ impl Browser {
         self.window.request_redraw();
     }
 
+    /// Reads the files again after something was written.
+    fn reload(&mut self) {
+        self.shell.flows = flow::load_dir(Path::new("flows"));
+        // A new flow drops the schedule of an old one at its place.
+        if let (true, Ok(all)) = (self.profile.is_some(), schedule::load(Path::new(""))) {
+            self.shell.schedules = all;
+        }
+    }
+
+    /// What agents outside do can be watched, even if 9Flow was in the background. The keyboard stays where it is.
+    fn show_agents(&mut self) {
+        if self.hidden_since.is_some() {
+            if let Some(id) = self.tabs.last().map(|t| t.id) {
+                self.select(id);
+            }
+            self.show(false);
+        }
+    }
+
+    fn run_state(&self, tabs: Option<Vec<u64>>) -> Vec<Value> {
+        let state = |t: &Tab| {
+            let agent = t.agent.as_ref().filter(|a| a.task.is_some())?;
+            let (state, needs) = match &agent.state {
+                State::Working => ("running", None),
+                State::NeedsPerson(what) | State::Approval(what) => ("waiting for the person", Some(what)),
+                State::Done(_) => ("done", None),
+                State::Failed(_) => ("failed", None),
+                State::Stopped => ("stopped by the person", None),
+            };
+            let error = if let State::Failed(e) = &agent.state { Some(e) } else { None };
+            let report = if let State::Done(Some(path)) = &agent.state { std::path::absolute(path).ok() } else { None };
+            Some(json!({"tab": t.id, "flow": agent.flow_name, "agent": agent.name, "state": state, "needs": needs,
+                "error": error, "report": report, "cost": agent.cost, "log": agent.log}))
+        };
+        match tabs {
+            None => self.tabs.iter().filter_map(state).collect(),
+            Some(ids) => {
+                let of = |id: &u64| self.tabs.iter().find(|t| t.id == *id).and_then(state);
+                ids.iter().map(|id| of(id).unwrap_or(json!({"tab": id, "state": "closed by the person"}))).collect()
+            }
+        }
+    }
+
+    fn collect_lesson(&mut self, id: u64) {
+        let actions = self.outside_tab(id).map(Tab::take_recorded).unwrap_or_default();
+        if let Some(lesson) = self.lessons.get_mut(&id) {
+            lesson.did(actions);
+        }
+    }
+
+    /// An agent outside shows a flow in its own tab, as the chat does in the person's.
+    fn lesson(&mut self, id: u64, what: Lesson) -> Result<String, String> {
+        self.collect_lesson(id);
+        let page = self.outside_tab(id).ok_or(NO_TAB)?.webview.url();
+        if let Lesson::Load(flow) = what {
+            let lesson = Teach::load(*flow);
+            let step = |(i, t): (usize, &teach::Taught)| format!("{}. {}: {}", i + 1, t.step.name, t.step.wording());
+            let steps: Vec<_> = lesson.steps.iter().enumerate().map(step).collect();
+            self.lessons.insert(id, lesson);
+            return Ok(steps.join("\n"));
+        }
+        let lesson = self.lessons.entry(id).or_default();
+        if lesson.start.is_none() {
+            lesson.start = page;
+        }
+        match what {
+            Lesson::Load(_) => unreachable!("handled above"),
+            Lesson::Change(change) => lesson.change(change),
+            Lesson::Take(take) => lesson.takes(take).map(|()| String::new()),
+            Lesson::Saved(path) => {
+                lesson.saved_as(Some(path));
+                Ok(String::new())
+            }
+        }
+    }
+
     fn write_down(&mut self, run: history::Run) {
         if run.by == SCHEDULE && run.error.is_some() {
             notify("A scheduled flow did not work. Open 9Flow to see why.");
@@ -877,7 +983,7 @@ impl Browser {
         by: &str,
         runtime: &Handle,
         proxy: &EventLoopProxy<AppEvent>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u64>, String> {
         // Before the answers are filled in: a test with other answers is still a test of this flow.
         let version = flow.version();
         let flow = share::filled(flow)?;
@@ -907,18 +1013,21 @@ impl Browser {
         };
         let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Flow window."))?;
         let many = flow.agents.len() > 1;
-        for (spec, brain) in flow.agents.into_iter().zip(brains) {
-            let url = crate::web_url(&spec.start).expect("checked when the flow was read");
+        let mut tabs = vec![];
+        let starts: Result<Vec<_>, _> = flow.agents.iter().map(|a| crate::web_url(&a.start)).collect();
+        for ((spec, url), brain) in flow.agents.into_iter().zip(starts?).zip(brains) {
             let limits = Arc::new(Limits {
                 local: vec![url.clone()],
                 permissions: flow.permissions.clone(),
                 approvals: flow.approvals.clone(),
             });
             let id = self.open_agent_tab(spec.name.clone(), url, limits);
+            tabs.push(id);
             let run = self.new_run();
             let (kit, parts) = (Kit::Flow, Default::default());
             let (flow_name, attended) = (flow.name.clone(), by == YOU);
-            let job = Job { tab: id, run, flow: flow_name, name: spec.name, kit, attended, first: 0, parts };
+            let checked = by != SCHEDULE;
+            let job = Job { tab: id, run, flow: flow_name, name: spec.name, kit, attended, checked, first: 0, parts };
             let task = match brain {
                 Some(brain) => runtime.spawn(agent::run(job, brain, proxy.clone())),
                 None => {
@@ -939,7 +1048,7 @@ impl Browser {
             }
         }
         self.shell.grid = many;
-        Ok(())
+        Ok(tabs)
     }
 
     /// The person's choice of model, with the key it needs.
@@ -1006,6 +1115,7 @@ impl Browser {
             flow: self.shell.teach.name.clone(),
             name: name.clone(),
             attended: true,
+            checked: true,
             kit: Kit::Teach,
             first: 0,
             parts: Default::default(),
@@ -1119,10 +1229,6 @@ impl Browser {
                     self.shell.teach.agent_says(format!("Not saved: {e}"));
                 }
                 self.shell.flows = flow::load_dir(Path::new("flows"));
-                // A new flow drops the schedule of an old one at its place.
-                if let (true, Ok(all)) = (self.profile.is_some(), schedule::load(Path::new(""))) {
-                    self.shell.schedules = all;
-                }
             }
             Cmd::Run(flow) => self.run_flow_from_window(flow, runtime, proxy),
             Cmd::Answer(id, yes) => {
@@ -1143,6 +1249,9 @@ impl Browser {
             }
             Cmd::Send(cmd) => self.send(cmd, runtime, proxy),
             Cmd::Share(cmd) => self.share(cmd, proxy),
+            Cmd::Reply(ix, option) => {
+                let _ = self.shell.questions.remove(ix).reply.send(option);
+            }
             #[cfg(target_os = "macos")]
             Cmd::StartAtLogin(on) => {
                 self.shell.notice = crate::login::set(on).err().map(|e| format!("Not changed: {e}"));

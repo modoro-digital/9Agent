@@ -41,20 +41,28 @@ Your flows, reports and settings are in `~/Library/Application Support/9Flow`. `
 - **Sites:** list the sites a flow may open, or leave it empty for any public site. This decides which pages open, not where a page loads its pictures and scripts from.
 - **Always the same:** agents cannot fill in passwords or card details, cannot reach your computer or local network, and stop at a CAPTCHA for you to complete.
 
-## Use it from another agent (MCP)
+## Use it from another agent
 
-9Flow works on its own, and it is also an [MCP](https://modelcontextprotocol.io) server. Another agent can then open tabs, click, type and run your saved flows, while you watch each step in the window. Build it first with `cargo build`, then run one of these in the project folder. The other agent then uses the flows in your 9Flow folder; add `--home FOLDER` for another one:
+Agents on your computer, such as Claude Code or Codex, can use your 9Flow: list and run your flows, study a website, make a flow, test it, repair a step and schedule it. They work in the 9Flow that is running, or start one, so they share its window, your sign-ins and your decisions. Build it first with `cargo build`, then choose one way or both:
 
 ```bash
+# as an MCP server
 claude mcp add 9flow -- "$PWD/target/debug/9flow" mcp
 codex mcp add 9flow -- "$PWD/target/debug/9flow" mcp
+
+# from a terminal
+target/debug/9flow help
 ```
 
-- The window opens when the other agent opens its first tab, and closes when that agent disconnects. While you have a 9Flow window of your own open on the same folder, it is a separate window without your sign-ins and schedules.
-- A flow that another agent starts always asks before steps such as buy or send, even if you told 9Flow not to ask for that flow. Reports still go to the places you chose.
-- The same rules apply as for 9Flow's own agents. Questions such as "Click Buy now?" appear in the 9Flow window, and only you can answer them there.
-- Some clients give up on a step after a minute, before you may have answered. In Codex, raise `tool_timeout_sec` for this server. A step the client gave up on is dropped, even if you allow it later.
-- Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`. `--site example.com` limits it to that site, and `--read-only` makes it refuse steps such as buy or send.
+[`skills/9flow`](skills/9flow/SKILL.md) teaches an agent how to work with it. For Claude Code, copy that folder to `~/.claude/skills/`.
+
+- **You let them in.** The first time an agent comes, 9Flow asks you in its window. Under Settings you can let them in without asking, or let them schedule flows without asking. Agents name themselves, so a name is no proof.
+- **Flows cost them nothing later:** an agent shows each step once, and 9Flow repeats it from memory. The agent's own model does the thinking, so making such a flow needs no other AI account.
+- **What stays with you:** what a flow may do without asking, and where it sends its report. A flow an agent starts always asks before steps such as buy or send, even if you told 9Flow not to ask for that flow. It does use the places to send to that you chose.
+- An agent needs your yes to change a flow you made. Any change takes the flow off its schedule, and an agent can only schedule a flow that has worked in a test since then. The panel shows who made a flow and who scheduled it.
+- Questions such as "Click Buy now?" appear in the 9Flow window, and only you can answer them there. Some clients give up on a step after a minute. In Codex, raise `tool_timeout_sec` for this server. A step the client gave up on is dropped, even if you allow it later.
+- Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`. `--site example.com` limits it to that site, and `--read-only` makes it refuse steps such as buy or send. `--home FOLDER` uses other flows.
+- Only programs of your own user account can come in, through a file in the `profile` folder. There is no network port.
 
 ## Planned features
 
@@ -69,7 +77,7 @@ codex mcp add 9flow -- "$PWD/target/debug/9flow" mcp
 - **Controlled by other agents:** an external agent uses 9Flow as its browser, sending it goals or individual actions and receiving the results.
 - **Running other agents inside 9Flow:** users connect the agents they already use and run them directly in the browser.
 
-The first mode works today over MCP. In both modes, the user should decide which agents get access, which sites and accounts they can use, and which actions need approval.
+The first mode works today, over MCP and from a terminal. In both modes, the user should decide which agents get access, which sites and accounts they can use, and which actions need approval.
 
 ## Use cases
 

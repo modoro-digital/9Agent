@@ -87,22 +87,6 @@ impl State {
     pub fn is_over(&self) -> bool {
         matches!(self, Self::Done(_) | Self::Failed(_) | Self::Stopped)
     }
-
-    /// For an agent outside 9Flow. Websites and models can shape the details, so those stay in the window.
-    pub fn summary(&self) -> String {
-        match self {
-            Self::Working => "working".into(),
-            Self::NeedsPerson(_) => "waiting for the person to do something in its tab".into(),
-            Self::Approval(_) => "waiting for the person to allow a step".into(),
-            Self::Done(None) => "done, nothing to report".into(),
-            Self::Done(Some(path)) => {
-                let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-                format!("done, report at {}", path.display())
-            }
-            Self::Failed(_) => "failed; the reason is in the 9Flow window".into(),
-            Self::Stopped => "stopped by the person".into(),
-        }
-    }
 }
 
 pub struct AgentInfo {
@@ -773,7 +757,7 @@ fn lands(url: &url::Url) -> String {
     format!("{}{}", url.host_str().unwrap_or_default(), path.join("/"))
 }
 
-fn is_sensitive(label: &str, link: bool) -> bool {
+pub fn is_sensitive(label: &str, link: bool) -> bool {
     // Long links are headlines and search results.
     (!link || label.chars().count() <= 40) && limits::mentions(label, SENSITIVE)
 }

@@ -16,6 +16,7 @@ use crate::chat::{self, Chat};
 use crate::flow::{self, Flow, Kind};
 use crate::history;
 use crate::limits::{Access, Permissions};
+use crate::mcp::Question;
 use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::schedule::{self, Schedule};
 use crate::send_ui;
@@ -62,6 +63,8 @@ pub enum Cmd {
     SaveSettings(PathBuf, flow::Settings),
     Send(send_ui::Cmd),
     Share(share_ui::Cmd),
+    /// The person chose an option of a question from an agent outside.
+    Reply(usize, usize),
     #[cfg(target_os = "macos")]
     SaveKey,
     #[cfg(target_os = "macos")]
@@ -98,6 +101,7 @@ pub struct Shell {
     pub runs: Vec<history::Run>,
     pub send: send_ui::Form,
     pub desk: share_ui::Desk,
+    pub questions: Vec<Question>,
     pub teach: Teach,
     pub chat: Chat,
     pub cmds: Vec<Cmd>,
@@ -470,6 +474,18 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             ui.colored_label(BAD, notice);
         }
         ui.add_space(4.);
+        // An agent that has given up needs no answer.
+        shell.questions.retain(|q| !q.reply.is_closed());
+        for (ix, question) in shell.questions.iter().enumerate() {
+            Frame::new().fill(BG).stroke(Stroke::new(1.0_f32, WARN)).corner_radius(8).inner_margin(10).show(ui, |ui| {
+                ui.label(RichText::new(&question.text).strong());
+                for (n, option) in question.options.iter().enumerate() {
+                    if ui.button(*option).clicked() {
+                        shell.cmds.push(Cmd::Reply(ix, n));
+                    }
+                }
+            });
+        }
         ui.label(RichText::new("Flows").strong());
         for (path, flow) in &mut shell.flows {
             match flow {
@@ -485,6 +501,9 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     let runs: Vec<_> = shell.runs.iter().filter(|r| r.flow == file).collect();
                     if let Some(line) = history::summary(&runs) {
                         ui.label(RichText::new(line).size(12.).color(MUTED));
+                    }
+                    if let Some(maker) = &flow.maker {
+                        ui.colored_label(WARN, format!("Made by {}", short(maker, 40)));
                     }
                     let mut shares = vec![];
                     share_ui::inputs(ui, path, flow, &mut shares);
@@ -559,8 +578,13 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             }
         });
         let mut let_sleep = shell.settings.let_sleep;
+        let (mut agents_always, mut agents_schedule) = (shell.settings.agents_always, shell.settings.agents_schedule);
         #[cfg(target_os = "macos")]
         ui.collapsing("Settings", |ui| {
+            let about = "Otherwise 9Flow asks you the first time each one comes, every time 9Flow starts";
+            ui.checkbox(&mut agents_always, "Let agents on this computer in without asking").on_hover_text(about);
+            let about = "Only flows that worked in a test since their last change";
+            ui.checkbox(&mut agents_schedule, "Let them schedule flows without asking").on_hover_text(about);
             let mut on = shell.at_login;
             let about = "9Flow starts with the computer, without a window, so that scheduled flows run";
             if ui.checkbox(&mut on, "Start at login").on_hover_text(about).changed() {
@@ -576,6 +600,8 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             claude_model: shell.model.trim().into(),
             gpt_model: shell.gpt_model.trim().into(),
             let_sleep,
+            agents_always,
+            agents_schedule,
         };
         if chosen != shell.settings {
             shell.cmds.push(Cmd::SaveSettingsOfApp(chosen));

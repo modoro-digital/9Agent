@@ -227,7 +227,7 @@ impl Run<'_> {
             }
             self.note(format!("Step {}: the fields are not where they were. Reading the whole page.", ix + 1));
         }
-        if !self.job.attended {
+        if !self.job.checked {
             return Ok(None);
         }
         let task = format!("{}\n\nThe step: {}: {}", self.page, step.name, step.wording());

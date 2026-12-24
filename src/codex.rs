@@ -279,7 +279,11 @@ fn command(dir: &Path, socket: &Path, model: &str) -> Result<tokio::process::Com
 
 /// `9flow bridge SOCKET`: joins stdin and stdout to the window's socket.
 pub fn bridge(socket: &str) -> std::io::Result<()> {
-    let stream = std::os::unix::net::UnixStream::connect(socket)?;
+    join(std::os::unix::net::UnixStream::connect(socket)?)
+}
+
+/// Joins stdin and stdout to a socket until one of them ends.
+pub fn join(stream: std::os::unix::net::UnixStream) -> std::io::Result<()> {
     let (mut from, mut to) = (stream.try_clone()?, stream);
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut std::io::stdin(), &mut to);

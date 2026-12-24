@@ -16,7 +16,7 @@
 //! sends.rs  where reports go   send_ui.rs choosing that   composio.rs apps through Composio
 //! share.rs  giving a flow away and taking one in   share_ui.rs its panel
 //! beside.rs what the person set for a flow, outside its file   dialogs.rs choosing files (macOS)
-//! mcp.rs    lets agents outside 9Flow work its tabs
+//! mcp.rs    what agents outside 9Flow can do   door.rs where they come in   cli.rs the same from a terminal
 //!
 //! Left out on purpose, for now: bookmarks, history, downloads, extensions.
 
@@ -28,10 +28,14 @@ mod background;
 mod beside;
 mod chat;
 #[cfg(unix)]
+mod cli;
+#[cfg(unix)]
 mod codex;
 mod composio;
 #[cfg(target_os = "macos")]
 mod dialogs;
+#[cfg(unix)]
+mod door;
 mod flow;
 mod guard;
 mod history;
@@ -54,9 +58,7 @@ mod tab;
 mod teach;
 mod ui;
 
-use std::sync::mpsc;
-
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use url::Url;
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
@@ -67,7 +69,7 @@ pub enum AppEvent {
     Script(u64, u64, Result<String, String>),
     /// Tab, run, message. Late messages of a run that has ended are dropped.
     Agent(u64, u64, agent::Msg),
-    // From an agent outside 9Flow, over MCP.
+    // From agents outside 9Flow, see `mcp.rs`.
     OpenTab {
         name: String,
         url: Url,
@@ -75,9 +77,32 @@ pub enum AppEvent {
         reply: oneshot::Sender<Result<u64, String>>,
     },
     ListTabs(oneshot::Sender<String>),
-    /// Answers with the agents' names once they have started.
-    RunFlow(flow::Flow, oneshot::Sender<Result<String, String>>),
-    FlowStatus(oneshot::Sender<String>),
+    /// Answers with its tabs once it has started.
+    RunFlow {
+        flow: Box<flow::Flow>,
+        by: String,
+        reply: oneshot::Sender<Result<Vec<u64>, String>>,
+    },
+    /// How the runs in these tabs, or in all, are going.
+    RunState {
+        tabs: Option<Vec<u64>>,
+        reply: oneshot::Sender<Vec<serde_json::Value>>,
+    },
+    Lesson {
+        tab: u64,
+        what: teach::Lesson,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    /// The flow shown in a tab, and its file if it was saved before.
+    Taught {
+        tab: u64,
+        reply: oneshot::Sender<Result<(flow::Flow, Option<std::path::PathBuf>), String>>,
+    },
+    Ask(mcp::Question),
+    /// The person lets every agent in from now on.
+    AgentsAlways,
+    /// Files beside or among the flows were written.
+    FlowsChanged,
     CloseTab {
         tab: u64,
         reply: oneshot::Sender<Result<String, String>>,
@@ -122,7 +147,8 @@ pub fn web_url(text: &str) -> Result<Url, String> {
     }
 }
 
-const USAGE: &str = "usage: 9flow [--run FLOW.toml | --background]\n       9flow mcp [--allow http://localhost:3000]... [--site example.com]... [--read-only]\n       both: [--home FOLDER] with flows/ and reports/";
+const USAGE: &str =
+    "usage: 9flow [--run FLOW.toml | --background] [--home FOLDER]\n       9flow help   for agents and scripts";
 
 /// Where flows, reports and settings are if nobody says otherwise.
 fn own_home() -> Result<std::path::PathBuf, String> {
@@ -146,8 +172,29 @@ pub enum Start {
     /// No window until it is needed.
     Background,
     Flow(Box<flow::Flow>),
-    /// Nothing: the agent outside opens the first tab.
-    Mcp,
+}
+
+/// The options every command for agents has, and the words that are left. Goes to the home folder.
+#[cfg(unix)]
+fn visitor(words: &[String]) -> Result<(door::Hello, Vec<String>), Box<dyn std::error::Error>> {
+    let (mut hello, mut rest) = (door::Hello { wants: door::Wants::Mcp, ..Default::default() }, vec![]);
+    let mut home = None;
+    let mut words = words.iter().cloned();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or(format!("{word} needs a value"));
+        match word.as_str() {
+            "--home" => home = Some(std::path::PathBuf::from(value()?)),
+            "--who" => hello.who = value()?,
+            "--allow" => hello.local.push(web_url(&value()?)?),
+            "--site" => hello.permissions.sites.push(value()?),
+            "--read-only" => hello.permissions.access = limits::Access::Read,
+            _ => rest.push(word),
+        }
+    }
+    hello.permissions.check()?;
+    // Another agent starts us in its own folder, not where the flows are.
+    std::env::set_current_dir(home.map_or_else(own_home, Ok)?)?;
+    Ok((hello, rest))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -160,11 +207,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| "a TLS provider is already installed")?;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
+    if let Some((command, words)) = words.split_first().filter(|(w, _)| *w == "mcp" || cli::is_command(w)) {
+        let (hello, words) = visitor(words)?;
+        if command == "mcp" {
+            if let Some(word) = words.first() {
+                return Err(format!("unexpected {word}").into());
+            }
+            door::mcp(&hello)?;
+            return Ok(());
+        }
+        std::process::exit(cli::run(command, &words, hello));
+    }
     let mut start = Start::Home;
-    let mut limits = limits::Limits::default();
     let mut home = false;
     let mut run = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = words.into_iter();
     while let Some(arg) = args.next() {
         match (arg.as_str(), &start) {
             // Absolute, because the home folder changes what it means.
@@ -172,11 +231,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 run = Some(std::path::absolute(args.next().ok_or("--run needs a flow file")?)?);
             }
             ("--background", Start::Home) if run.is_none() => start = Start::Background,
-            ("mcp", Start::Home) if run.is_none() => start = Start::Mcp,
-            ("--allow", Start::Mcp) => limits.local.push(web_url(&args.next().ok_or("--allow needs an address")?)?),
-            ("--site", Start::Mcp) => limits.permissions.sites.push(args.next().ok_or("--site needs a site name")?),
-            ("--read-only", Start::Mcp) => limits.permissions.access = limits::Access::Read,
-            // Another agent starts us in its own folder, not where the flows are.
             ("--home", _) => {
                 std::env::set_current_dir(args.next().ok_or("--home needs a folder")?)?;
                 home = true;
@@ -184,7 +238,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("unexpected option {arg}\n{USAGE}").into()),
         }
     }
-    limits.permissions.check()?;
     if !home {
         std::env::set_current_dir(own_home()?)?;
     }
@@ -192,18 +245,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Only now, so that approvals come from the home folder and never from the folder 9Flow was started in.
         start = Start::Flow(flow::load(&path)?.into());
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let mut mcp_proxy = None;
-    if matches!(start, Start::Mcp) {
-        let (open, opened) = mpsc::channel();
-        let (sender, receiver) = watch::channel(None);
-        runtime.spawn(mcp::Server::new(open, receiver, limits.into()).run());
-        // The window needs the main thread. Wait here for the first tab, or for the other agent to leave.
-        if opened.recv().is_err() {
-            return Ok(());
-        }
-        mcp_proxy = Some((sender, opened));
+    #[cfg(unix)]
+    if matches!(start, Start::Home) && door::show_running() {
+        return Ok(());
     }
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let mut event_loop = EventLoop::with_user_event();
     #[cfg(target_os = "macos")]
     if matches!(start, Start::Background) {
@@ -212,9 +258,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let event_loop = event_loop.build()?;
     let mut app = app::App::new(event_loop.create_proxy(), runtime.handle().clone(), start);
-    if let Some((sender, _)) = &mcp_proxy {
-        sender.send_replace(Some(event_loop.create_proxy()));
-    }
     event_loop.run_app(&mut app)?;
     // Time for agents to end the programs they started. No longer, because reading stdin cannot be interrupted.
     runtime.shutdown_timeout(std::time::Duration::from_millis(500));

@@ -61,6 +61,14 @@ pub enum Change {
     Reported(PathBuf),
 }
 
+/// What an agent outside 9Flow does with the flow it is showing in a tab.
+pub enum Lesson {
+    Load(Box<Flow>),
+    Change(Change),
+    Take(crate::flow::Take),
+    Saved(PathBuf),
+}
+
 #[derive(Default)]
 pub struct Teach {
     /// The tab the agent is working in now.
@@ -252,8 +260,8 @@ impl Teach {
         self.fixing = self.fixing.filter(|f| *f != id);
     }
 
-    /// Writes the flow. Saving again replaces the file from this lesson, never another one.
-    pub fn save(&mut self, dir: &Path) -> Result<(), String> {
+    /// The flow as shown so far.
+    pub fn flow(&self) -> Result<Flow, String> {
         let start = self.start.clone().ok_or("There is nothing to save yet.")?;
         let open = Step {
             kind: Kind::Open,
@@ -276,13 +284,14 @@ impl Teach {
         // The person may have changed the settings since the last save.
         let old = self.saved.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
         let old = old.and_then(|t| crate::flow::parse(&t).ok());
+        let known = |s: &Step| taught.iter().any(|t| t.kind == Kind::Send && t.name == s.name);
         let (motion, permissions, plain_report, sends) = old
             .map(|f| {
-                let sends = f.steps.into_iter().filter(|s| s.kind == Kind::Send);
+                let sends = f.steps.into_iter().filter(|s| s.kind == Kind::Send && !known(s));
                 (f.motion, f.permissions, f.plain_report, sends.collect())
             })
             .unwrap_or((Default::default(), Default::default(), false, vec![]));
-        let flow = Flow {
+        Ok(Flow {
             name: self.name.trim().to_owned(),
             motion,
             permissions,
@@ -293,7 +302,41 @@ impl Teach {
             approvals: Default::default(),
             inputs: vec![],
             values: Default::default(),
-        };
+            maker: None,
+            changed: None,
+        })
+    }
+
+    /// Goes on with a flow that was saved before.
+    pub fn load(flow: Flow) -> Self {
+        let mut lesson = Self { name: flow.name, saved: flow.path, ..Default::default() };
+        lesson.start = flow.agents.first().and_then(|a| a.start.parse().ok());
+        for step in flow.steps.into_iter().skip(1) {
+            lesson.next_id += 1;
+            lesson.steps.push(Taught { id: lesson.next_id, step, status: Status::Done });
+        }
+        lesson
+    }
+
+    /// The step that is being shown reads these fields.
+    pub fn takes(&mut self, take: crate::flow::Take) -> Result<(), String> {
+        let step = self.steps.iter_mut().find(|s| s.status == Status::Now).ok_or("Call begin_step first.")?;
+        step.step.take = Some(take);
+        Ok(())
+    }
+
+    pub fn saved_as(&mut self, path: Option<PathBuf>) {
+        self.end_step();
+        self.saved = path;
+    }
+
+    pub fn file(&self) -> Option<PathBuf> {
+        self.saved.clone()
+    }
+
+    /// Writes the flow. Saving again replaces the file from this lesson, never another one.
+    pub fn save(&mut self, dir: &Path) -> Result<(), String> {
+        let flow = self.flow()?;
         let path = crate::flow::save(&flow, dir, self.saved.as_deref())?;
         self.agent_says(format!(
             "Saved as \"{}\". You can run it any time. It asks you before steps such as buy or send; you can change that \

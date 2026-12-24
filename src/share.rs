@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::beside;
 use crate::flow::{self, Flow, Kind};
 use crate::limits::{Access, Limits};
+use crate::tab::is_sensitive;
 
 const FILE: &str = "inputs.toml";
 pub const EXTENSION: &str = "9flow";
@@ -80,14 +81,32 @@ fn encoded(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>().replace('+', "%20")
 }
 
+/// Where the site ends and the path begins. Which site a flow opens must be plain to see, so no input reaches it.
+fn site_end(address: &str) -> usize {
+    let start = address.find("://").map_or(0, |i| i + 3);
+    address[start..].find(['/', '?', '#', '\\']).map_or(address.len(), |i| i + start)
+}
+
+/// An input may not decide which site opens.
+pub fn check_inputs(flow: &Flow) -> Result<(), String> {
+    flow.inputs.iter().try_for_each(|i| check_name(i))?;
+    let holes: Vec<_> = flow.inputs.iter().map(|i| format!("{{{i}}}")).collect();
+    let mut bad = None;
+    each_text(&mut flow.clone(), &mut |text, at| {
+        let site = &text[..site_end(text)];
+        if at == At::Address && holes.iter().any(|h| site.contains(h)) {
+            bad = Some(format!("{text}: an input cannot stand for the site"));
+        }
+    });
+    bad.map_or(Ok(()), Err)
+}
+
 fn put_in(text: &mut String, at: At, value: &str, hole: &str) {
     let forms = [encoded(value), encoded(value).replace("%20", "+"), value.replace(' ', "-")];
     match at {
         At::Words => *text = text.replace(value, hole),
         At::Address => {
-            // The site itself stays: which site a flow opens must be plain to see.
-            let start = text.find("://").map_or(0, |i| i + 3);
-            let Some(path) = text[start..].find('/').map(|i| i + start) else { return };
+            let path = site_end(text);
             let rest = forms.iter().fold(text[path..].to_owned(), |rest, form| rest.replace(form, hole));
             text.replace_range(path.., &rest);
         }
@@ -134,7 +153,10 @@ pub fn filled(mut flow: Flow) -> Result<Flow, String> {
     each_text(&mut flow, &mut |text, at| {
         *text = match at {
             At::Landing => fill(text, &answers, |_| flow::ANY.into()),
-            At::Address => fill(text, &answers, encoded),
+            At::Address => {
+                let (site, path) = text.split_at(site_end(text));
+                site.to_owned() + &fill(path, &answers, encoded)
+            }
             At::Words => fill(text, &answers, str::to_owned),
         }
     });
@@ -197,8 +219,11 @@ pub fn import(path: &Path) -> Result<Flow, String> {
     if size > SIZE_MAX {
         return Err("This file is too large to be a flow.".into());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    flow::parse(&text).map(clean).map_err(|e| format!("This is not a flow 9Flow can read: {e}"))
+    read(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+}
+
+pub fn read(text: &str) -> Result<Flow, String> {
+    flow::parse(text).map(clean).map_err(|e| format!("This is not a flow 9Flow can read: {e}"))
 }
 
 /// Only what the flow does, not how one person lets it.
@@ -207,7 +232,8 @@ fn clean(mut flow: Flow) -> Flow {
     if flow.permissions.access != Access::Read {
         flow.permissions.access = Access::Ask;
     }
-    (flow.path, flow.approvals, flow.values) = (None, Default::default(), Default::default());
+    (flow.path, flow.maker, flow.changed) = (None, None, None);
+    (flow.approvals, flow.values) = Default::default();
     flow.steps.iter_mut().for_each(|s| s.place = None);
     flow
 }
@@ -230,7 +256,7 @@ pub struct Summary {
     pub steps: Vec<String>,
     /// What it types into pages.
     pub types: Vec<String>,
-    /// Buttons with consequences it has pressed before.
+    /// Buttons with consequences among those it presses. Judged by their words, since the file could say anything.
     pub presses: Vec<String>,
     pub sends: bool,
 }
@@ -244,13 +270,16 @@ pub fn summary(flow: &Flow) -> Summary {
         sites.extend(text("url").and_then(host));
         sites.extend(d.lands.as_ref().and_then(|l| l.split('/').next()).map(str::to_owned));
         types.extend(text("text").map(str::to_owned));
-        if d.once {
-            presses.extend(d.label.clone());
-        }
+        presses.extend(d.label.clone().filter(|l| d.tool == "click" && (d.once || is_sensitive(l, false))));
     }
     sites.extend(flow.agents.iter().filter_map(|a| host(&a.start)));
     sites.extend(flow.steps.iter().filter_map(|s| s.url.as_deref().and_then(host)));
-    let mut steps: Vec<_> = flow.steps.iter().map(|s| format!("{}: {}", s.name, s.wording())).collect();
+    let whole = |s: &flow::Step| {
+        // Everything that runs, because the wording may promise something else.
+        let does = s.url.iter().map(|u| format!("open {u}")).chain(s.done.iter().map(flow::ScriptStep::words));
+        format!("{}: {}{}", s.name, s.wording(), does.map(|d| format!("\n   {d}")).collect::<String>())
+    };
+    let mut steps: Vec<_> = flow.steps.iter().map(whole).collect();
     if steps.is_empty() {
         let of = |a: &flow::AgentSpec| {
             let script = a.script.iter().map(flow::ScriptStep::words);
@@ -339,6 +368,9 @@ prompt = "Send the report"
         assert_eq!(s.sites, ["a.com", "b.com"]);
         assert_eq!((s.types, s.presses), (vec!["Ho Chi Minh City".to_owned()], vec!["Book".to_owned()]));
         assert!(s.sends && s.any_site && !s.inside);
+        assert!(s.steps[0].contains("open https://a.com/search") && s.steps[1].contains("click \"Book\""));
+        let lie = TEXT.replace("\"Book\", once = true", "\"Buy now\"");
+        assert_eq!(summary(&flow::parse(&lie).unwrap()).presses, ["Buy now"], "the file cannot play it down");
         let router = flow::parse(&TEXT.replace("https://a.com/", "http://192.168.1.1/")).unwrap();
         assert!(summary(&router).inside);
     }
@@ -347,6 +379,11 @@ prompt = "Send the report"
     fn an_input_cannot_choose_the_site() {
         let mut flow = flow::parse(&TEXT.replace("a.com", "acme.com")).unwrap();
         assert!(make_input(&mut flow, "acme", "Site").is_err());
+        for bad in ["http://{Host}/", "https://{Host}?x=https://a.com/", "https://a.com:{Host}/"] {
+            let text = TEXT.replace("https://a.com/search?q=bars+in+Ho+Chi+Minh+City", bad);
+            let text = text.replace("name = \"Bars\"", "name = \"Bars\"\ninputs = [\"Host\"]");
+            assert!(flow::parse(&text).is_err(), "{bad}");
+        }
         assert!(check_name("page").is_err() && check_name("a}b").is_err() && check_name("Thành phố").is_ok());
     }
 }

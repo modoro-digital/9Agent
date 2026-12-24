@@ -20,6 +20,10 @@ pub struct Settings {
     pub gpt_model: String,
     /// Lets the computer fall asleep while a flow runs.
     pub let_sleep: bool,
+    /// Agents outside 9Flow may come in without a question.
+    pub agents_always: bool,
+    /// They may also put a flow they have tested on a schedule.
+    pub agents_schedule: bool,
 }
 
 pub fn load(home: &Path) -> Result<Settings, String> {

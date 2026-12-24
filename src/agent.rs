@@ -149,6 +149,8 @@ pub struct Job {
     pub kit: Kit,
     /// Whether somebody started it to see what it does. Nobody checks what a scheduled run learns.
     pub attended: bool,
+    /// Whether somebody looks at the result, even an agent. Then places of fields may be learned, which only read.
+    pub checked: bool,
     /// For a `Part`: the number of its first step, and the steps finished so far.
     pub first: usize,
     pub parts: Arc<Mutex<Vec<Part>>>,
@@ -457,7 +459,7 @@ fn how(input: &Value) -> Result<How, String> {
     }
 }
 
-fn parse_change(call: &ToolCall) -> Option<Result<Change, String>> {
+pub fn parse_change(call: &ToolCall) -> Option<Result<Change, String>> {
     let text = |k: &str| match call.input[k].as_str().map(str::trim) {
         Some(t) if !t.is_empty() => Ok(t.to_owned()),
         _ => Err(format!("\"{k}\" must be text")),
