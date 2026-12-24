@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use crate::agent::{self, Action, Job, Kit, Msg, Part, Provider, Target};
 use crate::branch;
 use crate::changes;
 use crate::flow::{ANY, Kind, ScriptStep, Step, Take};
+use crate::proof::{self, Proof};
 use crate::sends;
 use crate::tab;
 
@@ -87,6 +89,8 @@ pub struct Plan {
     pub before: Option<PathBuf>,
     /// What the last run read, if the report is to hold only what changed since. See `changes.rs`.
     pub seen: Option<PathBuf>,
+    /// Filled in as the steps go by, if the person wants to see them.
+    pub proof: Option<Arc<Proof>>,
 }
 
 struct Run<'a> {
@@ -126,7 +130,27 @@ pub async fn run(
     model: &Model,
     proxy: &EventLoopProxy<AppEvent>,
 ) -> Result<Option<PathBuf>, String> {
+    let result = work(job, plan, model, proxy).await;
+    if let Some(proof) = &plan.proof {
+        // Above all for a run that failed.
+        let said = match proof.write(&result.as_ref().map(|_| ()).map_err(Clone::clone)) {
+            Ok(path) => Msg::Proof(path),
+            Err(e) => Msg::Note(e),
+        };
+        let _ = proxy.send_event(AppEvent::Agent(job.tab, job.run, said));
+    }
+    result
+}
+
+async fn work(
+    job: &Job,
+    plan: &Plan,
+    model: &Model,
+    proxy: &EventLoopProxy<AppEvent>,
+) -> Result<Option<PathBuf>, String> {
+    let began = Instant::now();
     let mut run = Run::open(job, plan, model, proxy).await?;
+    run.prove(0, "Open the first page".into(), None, began).await;
     run.go(0..plan.steps.len()).await.map_err(|f| f.why)?;
     run.write_owed().await?;
     // Only now: what changed must still be news if this run did not get to send it.
@@ -206,7 +230,18 @@ impl<'a> Run<'a> {
             while ix < range.end {
                 let step = &self.steps[ix];
                 self.job.halted.store(false, Ordering::Relaxed);
-                let failed = match self.next(ix, range.end).await {
+                let began = Instant::now();
+                let done = self.next(ix, range.end).await;
+                // Steps inside a part speak for themselves.
+                if !branch::marks(step.kind) {
+                    let last = done.as_ref().map_or(ix, |next| next - 1);
+                    let names: Vec<_> = self.steps[ix..=last].iter().map(|s| s.name.as_str()).collect();
+                    let problem = done.as_ref().err().map(|f| f.why.clone());
+                    let names = names.join(", ");
+                    let name = branch::within(self.steps, ix).map_or(names.clone(), |path| format!("{path}: {names}"));
+                    self.prove(ix + 1, name, problem, began).await;
+                }
+                let failed = match done {
                     Ok(next) => {
                         ix = next;
                         continue;
@@ -447,6 +482,18 @@ impl<'a> Run<'a> {
 
     fn number(&self, ix: usize) -> usize {
         branch::number(self.steps, ix)
+    }
+
+    /// Keeps a picture of the page as it is after a step, if the person wants that.
+    async fn prove(&self, ix: usize, name: String, problem: Option<String>, began: Instant) {
+        let Some(proof) = &self.plan.proof else { return };
+        let (time, file) = (began.elapsed(), proof.picture(ix));
+        let picture = file.file_name().map(|n| n.to_string_lossy().into_owned());
+        let (reply, answer) = oneshot::channel();
+        let msg = Msg::Picture { file, reply };
+        let _ = self.proxy.send_event(AppEvent::Agent(self.job.tab, self.job.run, msg));
+        let picture = if answer.await.unwrap_or(false) { picture } else { None };
+        proof.add(proof::Row { ix, name, problem, time, picture });
     }
 
     fn note(&self, line: String) {

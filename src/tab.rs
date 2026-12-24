@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use servo::{
-    Code, DevicePoint, InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, Location, Modifiers, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, OffscreenRenderingContext, WebView, WheelDelta,
-    WheelEvent, WheelMode,
+    Code, DeviceIntRect, DevicePoint, InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, Location,
+    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, OffscreenRenderingContext,
+    RenderingContext, WebView, WheelDelta, WheelEvent, WheelMode,
 };
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
@@ -115,6 +115,8 @@ pub struct AgentInfo {
     pub cost: Option<String>,
     /// A step with consequences that was carried out, but whose result the page never showed.
     pub unsure: Option<approvals::Step>,
+    /// The page with a picture of every step, once the run is over.
+    pub proof: Option<PathBuf>,
 }
 
 impl AgentInfo {
@@ -135,6 +137,7 @@ impl AgentInfo {
             lane_of: None,
             cost: None,
             unsure: None,
+            proof: None,
         }
     }
 }
@@ -371,6 +374,24 @@ impl Tab {
             self.log("The agent withdrew this step".into());
             self.set_state(State::Working);
         }
+    }
+
+    /// Saves the part of the page that shows.
+    pub fn picture(&self, file: PathBuf, reply: oneshot::Sender<bool>) {
+        self.webview.paint();
+        let size = self.ctx.size();
+        let all = DeviceIntRect::from_size(euclid::Size2D::new(size.width as i32, size.height as i32));
+        let Some(image) = self.ctx.read_to_image(all) else {
+            let _ = reply.send(false);
+            return;
+        };
+        let scale = self.webview.hidpi_scale_factor().0.max(1.);
+        // Packing it takes longer than a frame.
+        std::thread::spawn(move || {
+            let (width, height) = ((size.width as f32 / scale) as u32, (size.height as f32 / scale) as u32);
+            let small = image::imageops::thumbnail(&image, width.max(1), height.max(1));
+            let _ = reply.send(small.save(file).is_ok());
+        });
     }
 
     pub fn waits_for_person(&self) -> bool {

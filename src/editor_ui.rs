@@ -82,7 +82,7 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                 let changed = ui::schedule(ui, path, flow, now, shell.at_login, &mut shell.cmds);
                 #[cfg(not(target_os = "macos"))]
                 let changed = ui::schedule(ui, path, flow, now, &mut shell.cmds);
-                if changed | ui::plain_report(ui, flow) {
+                if changed | ui::report_options(ui, flow) {
                     shell.cmds.push(ui::Cmd::SaveSettings(path.clone(), flow.settings()));
                 }
             }

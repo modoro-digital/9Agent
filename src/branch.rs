@@ -22,6 +22,20 @@ pub fn marks(kind: Kind) -> bool {
     holds(kind) || matches!(kind, Kind::Path | Kind::End)
 }
 
+/// The name of the path the step at `ix` is on.
+pub fn within(steps: &[Step], ix: usize) -> Option<&str> {
+    let mut inside = 0;
+    for step in steps[..ix].iter().rev() {
+        match step.kind {
+            Kind::End => inside += 1,
+            Kind::Path if inside == 0 => return Some(&step.name),
+            kind if holds(kind) => inside -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn any(steps: &[Step]) -> bool {
     steps.iter().any(|s| holds(s.kind))
 }
@@ -135,6 +149,14 @@ pub mod tests {
         assert_eq!(paths(&s, 1), [2..11, 11..12]);
         assert_eq!(paths(&s, 4), [5..7, 7..9]);
         assert_eq!((last_of(&s, 0), last_of(&s, 1), last_of(&s, 4)), (0, 12, 9));
+    }
+
+    #[test]
+    fn a_step_after_an_inner_part_is_on_the_outer_path() {
+        let mut s = steps("rS|rP|r|r.r|.r");
+        (s[2].name, s[5].name) = ("outer".into(), "inner".into());
+        assert_eq!((within(&s, 0), within(&s, 3), within(&s, 6)), (None, Some("outer"), Some("inner")));
+        assert_eq!((within(&s, 10), within(&s, 13)), (Some("outer"), None));
     }
 
     #[test]

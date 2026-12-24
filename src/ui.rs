@@ -312,15 +312,20 @@ fn asking(ui: &mut Ui, permissions: &mut Permissions, approvals: &mut Approvals)
 }
 
 /// Returns whether it changed.
-pub fn plain_report(ui: &mut Ui, flow: &mut Flow) -> bool {
+pub fn report_options(ui: &mut Ui, flow: &mut Flow) -> bool {
     let reads = flow.steps.iter().any(|s| s.kind == Kind::Read);
+    let about = "Saves what the page looked like after every step, with what worked and what did not. For testing a \
+                 website, or to show that it was done. The pictures stay on this computer, in the \"proofs\" folder.";
+    // Flows of `[[agent]]` have no steps to show.
+    let pictures = !flow.steps.is_empty()
+        && ui.checkbox(&mut flow.pictures, "Keep a picture of every step").on_hover_text(about).changed();
+    if !reads {
+        return pictures;
+    }
     let about = "Puts the values it read into a table, with their sources, and uses no tokens for it. The AI still writes \
                  the report when a step read whole texts.";
-    if !reads {
-        return false;
-    }
-    let mut changed =
-        ui.checkbox(&mut flow.plain_report, "Report as plain tables, without AI").on_hover_text(about).changed();
+    let mut changed = pictures
+        | ui.checkbox(&mut flow.plain_report, "Report as plain tables, without AI").on_hover_text(about).changed();
     if flow.plain_report {
         let about = "Leaves out what was the same the last time. If nothing is new, nothing is sent.";
         changed |=
@@ -544,7 +549,7 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                         #[cfg(target_os = "macos")]
                         shell.at_login,
                         &mut shell.cmds,
-                    ) | plain_report(ui, flow)
+                    ) | report_options(ui, flow)
                         | motion(ui, path, &mut flow.motion)
                         | permissions(ui, path, &mut flow.permissions, &mut flow.approvals)
                     {
@@ -693,6 +698,11 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     }
                     if let Some(cost) = &agent.cost {
                         ui.label(RichText::new(cost).size(12.));
+                    }
+                    if let Some(path) = &agent.proof
+                        && ui.button("See every step").clicked()
+                    {
+                        shell.cmds.push(Cmd::OpenReport(path.clone()));
                     }
                     for line in agent.log.iter().rev().take(5).rev() {
                         ui.label(RichText::new(short(line, 90)).size(12.).color(MUTED));

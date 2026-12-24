@@ -304,7 +304,7 @@ fn sends(flow: &Flow) -> Vec<String> {
 
 fn keep(flow: &mut Flow, now: &Flow, before: &[String]) {
     (flow.motion, flow.permissions) = (now.motion, now.permissions.clone());
-    (flow.plain_report, flow.only_changes) = (now.plain_report, now.only_changes);
+    (flow.plain_report, flow.only_changes, flow.pictures) = (now.plain_report, now.only_changes, now.pictures);
     // Places to send to are added in the panel, at the end, also while the draft was open.
     let known = [sends(flow), before.to_vec()].concat();
     let new = now.steps.iter().filter(|s| s.kind == Kind::Send && !known.contains(&s.name));

@@ -41,6 +41,9 @@ pub struct Flow {
     /// Leaves out of a plain report what the last run read too, and sends nothing if nothing is new.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_changes: bool,
+    /// Keeps a picture of the page after every step. See `proof.rs`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pictures: bool,
     /// What runs. For a flow of steps, `parse` fills this in from them.
     #[serde(rename = "agent", default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentSpec>,
@@ -440,9 +443,14 @@ pub fn remove_send(path: &Path, name: &str) -> Result<(), String> {
     std::fs::write(path, doc.to_string()).map_err(|e| e.to_string())
 }
 
+/// A name as part of a file's name.
+pub fn slug(name: &str) -> String {
+    name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect()
+}
+
 /// Writes `name.ext`, or `name-2.ext` and so on if taken. Never replaces a file.
 pub fn write_new(dir: &Path, name: &str, ext: &str, text: &str) -> Result<PathBuf, String> {
-    let slug: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    let slug = slug(name);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     for n in 1.. {
         let path = dir.join(if n == 1 { format!("{slug}.{ext}") } else { format!("{slug}-{n}.{ext}") });
@@ -471,6 +479,7 @@ pub struct Settings {
     pub permissions: Permissions,
     pub plain_report: bool,
     pub only_changes: bool,
+    pub pictures: bool,
 }
 
 impl Flow {
@@ -480,12 +489,13 @@ impl Flow {
             permissions: self.permissions.clone(),
             plain_report: self.plain_report,
             only_changes: self.only_changes,
+            pictures: self.pictures,
         }
     }
 }
 
 fn with_settings(text: &str, settings: &Settings) -> Result<String, String> {
-    let Settings { motion, permissions, plain_report, only_changes } = settings;
+    let Settings { motion, permissions, plain_report, only_changes, pictures } = settings;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut table = toml_edit::InlineTable::new();
     table.insert("style", motion.style.name().into());
@@ -498,7 +508,8 @@ fn with_settings(text: &str, settings: &Settings) -> Result<String, String> {
     if *permissions != Permissions::default() || doc.contains_key("permissions") {
         doc["permissions"] = toml_edit::value(table);
     }
-    for (key, on) in [("plain_report", *plain_report), ("only_changes", *only_changes)] {
+    let all = [("plain_report", *plain_report), ("only_changes", *only_changes), ("pictures", *pictures)];
+    for (key, on) in all {
         if on || doc.contains_key(key) {
             doc[key] = toml_edit::value(on);
         }
@@ -642,12 +653,18 @@ mod tests {
         for before in ["", "motion = { speed = 3 }\n", "[motion]\nstyle = 'natural'\n"] {
             let text = with_settings(
                 &format!("# Note\nname = 'x'\n{before}\n{agent}"),
-                &Settings { motion, permissions: permissions.clone(), plain_report: true, only_changes: true },
+                &Settings {
+                    motion,
+                    permissions: permissions.clone(),
+                    plain_report: true,
+                    only_changes: true,
+                    pictures: true,
+                },
             )
             .unwrap();
             let flow = parse(&text).unwrap();
             assert_eq!((flow.motion, flow.permissions), (motion, permissions.clone()), "{text}");
-            assert!(flow.plain_report && flow.only_changes);
+            assert!(flow.plain_report && flow.only_changes && flow.pictures);
             assert!(text.starts_with("# Note\nname = 'x'\n") && text.ends_with(agent), "{text}");
         }
         assert!(parse(&format!("name = 'x'\nmotion = {{ speed = 0 }}\n{agent}")).is_err());

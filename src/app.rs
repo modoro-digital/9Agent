@@ -42,6 +42,7 @@ use crate::history;
 use crate::limits::{self, Limits};
 use crate::pace::Pace;
 use crate::profile::{self, Profile};
+use crate::proof::Proof;
 use crate::replay;
 use crate::schedule;
 use crate::send_ui;
@@ -316,6 +317,7 @@ impl ApplicationHandler<AppEvent> for App {
                         });
                         b.reload();
                     }
+                    Msg::Picture { file, reply } => tab.picture(file, reply),
                     Msg::Lane { name, url, reply } => drop(reply.send(b.open_lane(id, name, url))),
                     Msg::Used(used) => {
                         // What a flow costs is written down with the tab that began it.
@@ -327,6 +329,12 @@ impl ApplicationHandler<AppEvent> for App {
                         }
                     }
                     Msg::Note(line) => tab.log(line),
+                    Msg::Proof(path) => {
+                        tab.log(format!("Saved {}", path.display()));
+                        if let Some(agent) = &mut tab.agent {
+                            agent.proof = Some(path);
+                        }
+                    }
                     Msg::Finished(Ok(End::Reply(text))) => b.end_lesson(Ok(text)),
                     Msg::Finished(Ok(End::Report(path))) => b.end_run(id, State::Done(Some(path))),
                     Msg::Finished(Ok(End::Nothing)) => b.end_run(id, State::Done(None)),
@@ -1155,6 +1163,7 @@ impl Browser {
             // The last report may only say that nothing changed.
             before: seen.clone().filter(|s| s.exists()).or(before),
             seen,
+            proof: flow.pictures.then(|| Proof::new(&flow.name).map(Arc::new)).transpose()?,
         };
         let mut tabs = vec![];
         let starts: Result<Vec<_>, _> = flow.agents.iter().map(|a| crate::web_url(&a.start)).collect();

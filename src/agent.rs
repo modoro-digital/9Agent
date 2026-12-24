@@ -225,6 +225,11 @@ pub enum Msg {
         at: usize,
         step: Box<Step>,
     },
+    /// Saves what the page looks like. The answer is whether that worked.
+    Picture {
+        file: PathBuf,
+        reply: oneshot::Sender<bool>,
+    },
     /// Opens a tab for one path of a parallel part. The answer is the tab and its run.
     Lane {
         name: String,
@@ -233,6 +238,8 @@ pub enum Msg {
     },
     Used(Usage),
     Note(String),
+    /// The pictures of the steps are saved here.
+    Proof(PathBuf),
     Finished(Result<End, String>),
 }
 

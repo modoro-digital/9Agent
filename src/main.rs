@@ -52,6 +52,7 @@ mod mcp;
 mod motion;
 mod pace;
 mod profile;
+mod proof;
 mod replay;
 mod schedule;
 mod send_ui;
