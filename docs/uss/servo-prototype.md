@@ -237,3 +237,8 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   schedule a flow that may do more than itself; reports and learned fields reach agents marked as text from a website. Not
   changed: agents are let in by the name they give. They run as the same user of the computer, who can change 9Flow's files
   anyway, so the question informs the person and is no wall.
+- 2026-12-25: Fifteenth review. An agent's flow is checked again after the person has said yes to its schedule, in case it was
+  changed while the question was open. A flow with steps the person allowed for good always asks before an agent may schedule
+  it; tested up to the question. The log, the problem and the request of a run reach agents marked as text from a website. An
+  input cannot hide behind a tab or line break in an address.
+  - Not tested: the refusal after such a change, which needs an answer to the question at the right moment.

@@ -47,6 +47,8 @@ const CLOSED: &str = "9Flow was closed";
 /// Clients give up on a call after a minute, so the answer comes before that and says how to go on.
 const WAIT: u64 = 45;
 /// A report longer than this is better read from its file.
+/// Held while a flow is saved and its schedule taken off, or checked and scheduled, so that neither happens in between.
+static WRITES: Mutex<()> = Mutex::new(());
 const REPORT_MAX: usize = 20_000;
 
 type Proxy = EventLoopProxy<AppEvent>;
@@ -216,6 +218,7 @@ impl Server {
         }
         let home = Path::new("");
         let mut said = format!("Saved \"{}\".", flow.name);
+        let _still = WRITES.lock().expect("never held across a panic");
         let path = flow::save(&flow, Path::new("flows"), old_path.as_deref())?;
         if old.is_some() {
             approvals::forget(home, &path)?;
@@ -314,7 +317,9 @@ impl Server {
     }
 
     async fn runs(&self, tabs: Option<Vec<u64>>) -> Result<Vec<Value>, String> {
-        self.ask_app(|reply| AppEvent::RunState { tabs, reply }).await
+        let mut runs = self.ask_app(|reply| AppEvent::RunState { tabs, reply }).await?;
+        runs.iter_mut().for_each(mark);
+        Ok(runs)
     }
 
     async fn schedule_flow(&self, name: &str, args: &Map<String, Value>) -> Result<String, String> {
@@ -352,7 +357,37 @@ impl Server {
             last: chrono::Local::now(),
         };
         next.check()?;
-        if !passed(&flow) {
+        self.may_run_alone(&flow)?;
+        // The person's yes to steps was for their own runs, and the test by an agent went without it.
+        let trusted = flow.approvals != Default::default();
+        if trusted || !settings::load(home).is_ok_and(|s| s.agents_schedule) {
+            let mut text = format!("\"{}\" wants to run \"{name}\" by itself: {}.", self.who(), next.words());
+            if trusted {
+                text += " Steps you allowed for good, such as sending or buying, will then happen without a question.";
+            }
+            if self.ask_person(text, &["Schedule it", "Don't allow"]).await? != 0 {
+                return Err("The person did not allow this schedule.".into());
+            }
+        }
+        let words = next.words();
+        let _still = WRITES.lock().expect("never held across a panic");
+        // It could have changed while the question was open.
+        let now = find(name)?;
+        let same = |f: &Flow| (f.path.clone(), f.version(), f.permissions.clone(), f.approvals.clone(), f.changed);
+        if same(&now) != same(&flow) {
+            return Err("The flow was changed meanwhile. Test it, then schedule it again.".into());
+        }
+        self.may_run_alone(&now)?;
+        schedule::save(home, &path, Some(next))?;
+        send(&self.proxy, AppEvent::FlowsChanged)?;
+        Ok(format!(
+            "\"{name}\" runs by itself: {words}, in this computer's time and while it is awake. The person sees and can stop it in 9Flow."
+        ))
+    }
+
+    /// Whether this agent may have the flow run with nobody there.
+    fn may_run_alone(&self, flow: &Flow) -> Result<(), String> {
+        if !passed(flow) {
             return Err("Test it first: run_flow must have worked once since its last change.".into());
         }
         // By itself it runs with its own permissions, not with this agent's.
@@ -360,21 +395,10 @@ impl Server {
             return Err("This flow may do more than this agent. Limit its access and sites to those first.".into());
         }
         // Unattended, it may open what it opened in the test, so a local start page needs the same permission.
-        for spec in &share::filled(flow)?.agents {
+        for spec in &share::filled(flow.clone())?.agents {
             self.check(&crate::web_url(&spec.start)?)?;
         }
-        if !settings::load(home).is_ok_and(|s| s.agents_schedule) {
-            let text = format!("\"{}\" wants to run \"{name}\" by itself: {}.", self.who(), next.words());
-            if self.ask_person(text, &["Schedule it", "Don't allow"]).await? != 0 {
-                return Err("The person did not allow this schedule.".into());
-            }
-        }
-        let words = next.words();
-        schedule::save(home, &path, Some(next))?;
-        send(&self.proxy, AppEvent::FlowsChanged)?;
-        Ok(format!(
-            "\"{name}\" runs by itself: {words}, in this computer's time and while it is awake. The person sees and can stop it in 9Flow."
-        ))
+        Ok(())
     }
 
     fn check(&self, url: &url::Url) -> Result<(), String> {
@@ -452,7 +476,22 @@ fn earlier(flow: Option<&str>) -> Result<Vec<Value>, String> {
     let file = flow.map(find).transpose()?.and_then(|f| f.path).and_then(|p| std::path::absolute(p).ok());
     let runs = history::load(Path::new(""));
     let runs = runs.iter().rev().filter(|r| file.as_ref().is_none_or(|f| r.flow == *f)).take(5);
-    Ok(runs.filter_map(|r| serde_json::to_value(r).ok()).collect())
+    let mut all: Vec<_> = runs.filter_map(|r| serde_json::to_value(r).ok()).collect();
+    all.iter_mut().for_each(mark);
+    Ok(all)
+}
+
+/// What a run says in its own words may repeat those of a website, such as the name of a button.
+fn mark(run: &mut Value) {
+    for key in ["needs", "error"] {
+        if let Some(text) = run[key].as_str().map(quoted) {
+            run[key] = text.into();
+        }
+    }
+    if let Some(lines) = run["log"].as_array() {
+        let lines: Vec<_> = lines.iter().filter_map(Value::as_str).collect();
+        run["log"] = quoted(&lines.join("\n")).into();
+    }
 }
 
 /// Puts the text of the report beside its place.
