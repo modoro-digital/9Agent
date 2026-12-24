@@ -1,0 +1,16 @@
+name = "Quán bar 3 khu"
+
+[[agent]]
+name = "Quận 1"
+start = "https://duckduckgo.com/html/"
+steps = ["Tìm: quán bar Quận 1 TP HCM.", "Mở 2 đến 3 kết quả tốt.", "Lưu báo cáo 5 quán: tên, địa chỉ, giờ mở cửa, mức giá, link nguồn."]
+
+[[agent]]
+name = "Quận 3"
+start = "https://duckduckgo.com/html/"
+steps = ["Tìm: quán bar Quận 3 TP HCM.", "Mở 2 đến 3 kết quả tốt.", "Lưu báo cáo 5 quán: tên, địa chỉ, giờ mở cửa, mức giá, link nguồn."]
+
+[[agent]]
+name = "Thảo Điền"
+start = "https://duckduckgo.com/html/"
+steps = ["Tìm: quán bar Thảo Điền TP HCM.", "Mở 2 đến 3 kết quả tốt.", "Lưu báo cáo 5 quán: tên, địa chỉ, giờ mở cửa, mức giá, link nguồn."]

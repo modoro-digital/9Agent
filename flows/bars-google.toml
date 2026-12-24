@@ -1,0 +1,11 @@
+name = "Quán bar"
+
+[[agent]]
+name = "Google"
+start = "https://www.google.com/"
+steps = [
+  "Tìm trên Google: quán bar ở Quận 1, TP. Hồ Chí Minh.",
+  "Mở vài kết quả tốt nhất và đọc nội dung.",
+  "Tổng hợp 10 quán: tên, địa chỉ, giờ mở cửa, mức giá, điểm nổi bật và link nguồn.",
+  "Lưu thành báo cáo, mở đầu bằng 3 quán đáng đi nhất.",
+]

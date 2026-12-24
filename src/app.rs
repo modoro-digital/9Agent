@@ -1,0 +1,598 @@
+//! The window: owns Servo and the tabs, and routes input, drawing and agent requests.
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use egui_glow::EguiGlow;
+use euclid::Scale;
+use servo::{
+    ClipboardAction, CompositionEvent, CompositionState, CreateNewWebViewRequest, DevicePoint, ImeEvent, InputEvent,
+    Key, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey, RenderingContext,
+    Servo, ServoBuilder, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    WindowRenderingContext,
+};
+use tokio::runtime::Handle;
+use url::Url;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::keyboard::{Key as WinitKey, NamedKey as WinitNamed};
+use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use winit::window::{Window, WindowId};
+
+use crate::agent::{self, Brain, Msg};
+use crate::flow::{self, Flow};
+use crate::tab::{AgentInfo, State, Tab, press_key};
+use crate::ui::{self, Cmd, Shell};
+use crate::{AppEvent, Waker};
+
+const HOME: &str = "https://duckduckgo.com/";
+const MODEL: &str = "claude-opus-5-6";
+const FRAME: Duration = Duration::from_millis(16);
+
+/// What pages report between frames. Servo calls this on the window's thread.
+#[derive(Default)]
+struct Inbox {
+    repaint: RefCell<Vec<WebView>>,
+    popups: RefCell<Vec<CreateNewWebViewRequest>>,
+    crashed: RefCell<Vec<WebView>>,
+}
+
+impl WebViewDelegate for Inbox {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        self.repaint.borrow_mut().push(webview);
+    }
+    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+        self.popups.borrow_mut().push(request);
+    }
+    fn notify_crashed(&self, webview: WebView, reason: String, _backtrace: Option<String>) {
+        eprintln!("page crashed: {reason}");
+        self.crashed.borrow_mut().push(webview);
+    }
+}
+
+struct Browser {
+    // Dropped in this order: pages before the engine, the engine before its window.
+    tabs: Vec<Tab>,
+    egui: EguiGlow,
+    servo: Servo,
+    context: Rc<WindowRenderingContext>,
+    window: Window,
+    inbox: Rc<Inbox>,
+    shell: Shell,
+    next_id: u64,
+    page_size: PhysicalSize<u32>,
+    /// The active page, in points; `None` while the grid shows.
+    page: Option<egui::Rect>,
+    /// Keys go to the page instead of the toolbar.
+    page_focused: bool,
+    mouse: DevicePoint,
+    modifiers: Modifiers,
+    shots: Option<Shots>,
+}
+
+/// Test aid: writes the window to a folder once a second.
+struct Shots {
+    dir: String,
+    count: u32,
+    next: Instant,
+}
+
+pub struct App {
+    proxy: EventLoopProxy<AppEvent>,
+    runtime: Handle,
+    run: Option<Flow>,
+    browser: Option<Browser>,
+}
+
+impl App {
+    pub fn new(proxy: EventLoopProxy<AppEvent>, runtime: Handle, run: Option<Flow>) -> Self {
+        Self { proxy, runtime, run, browser: None }
+    }
+}
+
+impl ApplicationHandler<AppEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.browser.is_some() {
+            return;
+        }
+        let mut browser = Browser::open(event_loop, &self.proxy);
+        match self.run.take() {
+            Some(flow) => browser.run_flow(flow, &self.runtime, &self.proxy),
+            None => drop(browser.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
+        }
+        self.browser = Some(browser);
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, event: AppEvent) {
+        let Some(b) = &mut self.browser else { return };
+        match event {
+            AppEvent::Wake => b.pump(),
+            AppEvent::Script(id, no, result) => {
+                if let Some(tab) = b.tab(id) {
+                    tab.script_done(no, result);
+                }
+            }
+            AppEvent::Agent(id, msg) => {
+                let Some(tab) = b.tab(id) else { return };
+                match msg {
+                    Msg::Act { action, reply } => tab.start(action, reply, &self.proxy),
+                    Msg::Finished(Ok(path)) => {
+                        tab.log(format!("Saved {}", path.display()));
+                        tab.stop(State::Done(path));
+                    }
+                    Msg::Finished(Err(e)) => {
+                        tab.log(format!("Failed: {e}"));
+                        tab.stop(State::Failed(e));
+                    }
+                }
+            }
+        }
+        b.window.request_redraw();
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(b) = &mut self.browser else { return };
+        for tab in &mut b.tabs {
+            tab.tick(&self.proxy);
+        }
+        let now = Instant::now();
+        let busy = b.tabs.iter().any(Tab::animating);
+        if busy {
+            b.window.request_redraw();
+        }
+        event_loop.set_control_flow(match (&b.shots, busy) {
+            (_, true) => ControlFlow::WaitUntil(now + FRAME),
+            (Some(shots), _) => {
+                if now >= shots.next {
+                    b.window.request_redraw();
+                }
+                ControlFlow::WaitUntil(shots.next.max(now + FRAME))
+            }
+            _ => ControlFlow::Wait,
+        });
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let Some(b) = &mut self.browser else { return };
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::RedrawRequested => {
+                b.draw();
+                for cmd in std::mem::take(&mut b.shell.cmds) {
+                    b.command(cmd, &self.runtime, &self.proxy);
+                }
+            }
+            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                b.context.resize(size);
+                b.window.request_redraw();
+            }
+            event => {
+                b.input(event);
+                b.window.request_redraw();
+            }
+        }
+        b.pump();
+    }
+}
+
+impl Browser {
+    fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>) -> Self {
+        let window = event_loop
+            .create_window(
+                Window::default_attributes().with_title("9Agent").with_inner_size(LogicalSize::new(1440., 900.)),
+            )
+            .expect("could not open a window");
+        window.set_ime_allowed(true);
+        let context = Rc::new(
+            WindowRenderingContext::new(
+                event_loop.display_handle().expect("no display"),
+                window.window_handle().expect("no window handle"),
+                window.inner_size(),
+            )
+            .expect("could not start graphics"),
+        );
+        context.make_current().expect("could not use graphics");
+        let egui = EguiGlow::new(event_loop, context.glow_gl_api(), None, None, false);
+        ui::style(&egui.egui_ctx);
+        let servo = ServoBuilder::default().event_loop_waker(Box::new(Waker(proxy.clone()))).build();
+        let shell = Shell {
+            location: String::new(),
+            editing: false,
+            focus_location: false,
+            grid: false,
+            active: 0,
+            key: String::new(),
+            model: MODEL.into(),
+            flows: flow::load_dir(Path::new("flows")),
+            notice: None,
+            cmds: vec![],
+        };
+        let shots = std::env::var("NINEAGENT_SHOTS").ok().map(|dir| Shots { dir, count: 0, next: Instant::now() });
+        Self {
+            tabs: vec![],
+            egui,
+            servo,
+            context,
+            inbox: Rc::default(),
+            shell,
+            next_id: 1,
+            page_size: window.inner_size(),
+            window,
+            page: None,
+            page_focused: false,
+            mouse: DevicePoint::zero(),
+            modifiers: Modifiers::empty(),
+            shots,
+        }
+    }
+
+    fn tab(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    fn active(&self) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == self.shell.active)
+    }
+
+    /// Lets Servo work, then collects what its pages reported. The lists are taken before their loops:
+    /// Servo may report again during one.
+    fn pump(&mut self) {
+        self.servo.spin_event_loop();
+        let popups = self.inbox.popups.take();
+        for request in popups {
+            self.add_tab(|ctx| request.builder(ctx));
+        }
+        let crashed = self.inbox.crashed.take();
+        for webview in crashed {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.webview == webview) {
+                tab.stop(State::Failed("The page crashed. Reload it, then run the flow again.".into()));
+            }
+        }
+        if !self.inbox.repaint.borrow().is_empty() {
+            self.window.request_redraw();
+        }
+    }
+
+    fn open_tab(&mut self, url: Url) -> u64 {
+        let servo = self.servo.clone();
+        self.add_tab(|ctx| WebViewBuilder::new(&servo, ctx).url(url))
+    }
+
+    fn add_tab(&mut self, builder: impl FnOnce(Rc<dyn RenderingContext>) -> WebViewBuilder) -> u64 {
+        // Each tab draws into its own buffer, so agents in background tabs keep rendering.
+        let ctx = Rc::new(self.context.offscreen_context(self.page_size));
+        let webview = builder(ctx.clone())
+            .delegate(self.inbox.clone())
+            .hidpi_scale_factor(Scale::new(self.window.scale_factor() as f32))
+            .build();
+        webview.show();
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab::new(id, webview, ctx));
+        self.select(id);
+        id
+    }
+
+    fn select(&mut self, id: u64) {
+        self.shell.active = id;
+        self.shell.grid = false;
+        for tab in &self.tabs {
+            tab.webview.set_focused(tab.id == id);
+        }
+    }
+
+    fn run_flow(&mut self, flow: Flow, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        self.shell.notice = None;
+        // All or nothing: a missing key must not leave half the agents running.
+        let brains: Result<Vec<_>, _> =
+            flow.agents.iter().map(|spec| Brain::new(spec, self.shell.key.trim(), self.shell.model.trim())).collect();
+        let brains = match brains {
+            Ok(brains) => brains,
+            Err(e) => {
+                self.shell.notice = Some(format!("{e}. Add your key under Model."));
+                return;
+            }
+        };
+        let many = flow.agents.len() > 1;
+        for (spec, brain) in flow.agents.into_iter().zip(brains) {
+            let url = crate::web_url(&spec.start).expect("checked when the flow was read");
+            let id = self.open_tab(url);
+            let task = runtime.spawn(agent::run(id, flow.name.clone(), spec.name.clone(), brain, proxy.clone()));
+            let info = AgentInfo { name: spec.name, task: task.abort_handle(), log: vec![], state: State::Working };
+            self.tab(id).expect("just added").agent = Some(info);
+        }
+        self.shell.grid = many;
+    }
+
+    fn command(&mut self, cmd: Cmd, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        match cmd {
+            Cmd::Go(text) => {
+                if let Some(tab) = self.active() {
+                    tab.webview.load(address(&text));
+                }
+                self.page_focused = true;
+            }
+            Cmd::Back => drop(self.active().map(|t| t.webview.go_back(1))),
+            Cmd::Forward => drop(self.active().map(|t| t.webview.go_forward(1))),
+            Cmd::Reload => drop(self.active().map(|t| t.webview.reload())),
+            Cmd::NewTab => {
+                self.open_tab(Url::parse(HOME).expect("HOME is a valid address"));
+                self.shell.focus_location = true;
+                self.page_focused = false;
+            }
+            Cmd::Select(id) => self.select(id),
+            Cmd::Close(id) => {
+                if let Some(tab) = self.tab(id) {
+                    tab.stop(State::Stopped);
+                }
+                self.tabs.retain(|t| t.id != id);
+                match self.tabs.last().map(|t| t.id) {
+                    None => drop(self.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
+                    Some(last) if self.shell.active == id => self.select(last),
+                    _ => {}
+                }
+            }
+            Cmd::Run(flow) => self.run_flow(flow, runtime, proxy),
+            Cmd::Answer(id, yes) => {
+                if let Some(tab) = self.tab(id) {
+                    tab.answer(yes, proxy);
+                }
+            }
+            Cmd::Stop(id) => {
+                if let Some(tab) = self.tab(id) {
+                    tab.log("Stopped by you".into());
+                    tab.stop(State::Stopped);
+                }
+            }
+            Cmd::OpenReport(path) => {
+                let opener = if cfg!(target_os = "macos") { "open" } else { "explorer" };
+                if let Err(e) = std::process::Command::new(opener).arg(&path).spawn() {
+                    self.shell.notice = Some(format!("Could not open {}: {e}", path.display()));
+                }
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    fn draw(&mut self) {
+        let repaint = self.inbox.repaint.take();
+        for webview in repaint {
+            webview.paint();
+        }
+        if self.context.make_current().is_err() {
+            eprintln!("graphics context lost; frame skipped");
+            return;
+        }
+        let Self { egui, window, shell, tabs, page, .. } = self;
+        egui.run(window, |ui| *page = ui::draw(ui, shell, tabs));
+        let ppp = self.egui.egui_ctx.pixels_per_point();
+        if let Some(rect) = self.page {
+            let size = PhysicalSize::new((rect.width() * ppp).max(1.) as u32, (rect.height() * ppp).max(1.) as u32);
+            if size != self.page_size {
+                self.page_size = size;
+            }
+        }
+        for tab in &self.tabs {
+            if tab.ctx.size() != self.page_size {
+                tab.webview.resize(self.page_size);
+            }
+        }
+        self.context.prepare_for_rendering();
+        self.egui.paint(&self.window);
+        self.shoot();
+        self.context.present();
+        if self.egui.egui_ctx.has_requested_repaint() {
+            self.window.request_redraw();
+        }
+    }
+
+    fn shoot(&mut self) {
+        let Some(shots) = &mut self.shots else { return };
+        if Instant::now() < shots.next {
+            return;
+        }
+        let size = self.window.inner_size();
+        let rect = servo::DeviceIntRect::from_size(euclid::Size2D::new(size.width as i32, size.height as i32));
+        if let Some(image) = self.context.read_to_image(rect) {
+            let path = format!("{}/{:03}.png", shots.dir, shots.count);
+            if let Err(e) = image.save(&path) {
+                eprintln!("{path}: {e}");
+            }
+        }
+        shots.count += 1;
+        shots.next = Instant::now() + Duration::from_secs(1);
+    }
+
+    fn input(&mut self, event: WindowEvent) {
+        let ppp = self.egui.egui_ctx.pixels_per_point();
+        let page = self.page.map(|r| (DevicePoint::new(r.min.x * ppp, r.min.y * ppp), r));
+        let over_page = |p: DevicePoint| {
+            page.is_some_and(|(min, r)| {
+                p.x >= 0. && p.y >= 0. && min.x + p.x < r.max.x * ppp && min.y + p.y < r.max.y * ppp
+            })
+        };
+        let webview = self.active().map(|t| t.webview.clone());
+        match &event {
+            WindowEvent::ModifiersChanged(m) => {
+                let m = m.state();
+                self.modifiers = Modifiers::empty();
+                self.modifiers.set(Modifiers::SHIFT, m.shift_key());
+                self.modifiers.set(Modifiers::CONTROL, m.control_key());
+                self.modifiers.set(Modifiers::ALT, m.alt_key());
+                self.modifiers.set(Modifiers::META, m.super_key());
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let (Some((min, _)), Some(webview)) = (page, &webview) {
+                    self.mouse = DevicePoint::new(position.x as f32 - min.x, position.y as f32 - min.y);
+                    if over_page(self.mouse) {
+                        webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(self.mouse.into())));
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let over = over_page(self.mouse);
+                if *state == ElementState::Pressed {
+                    self.page_focused = over;
+                    if over {
+                        self.egui.egui_ctx.memory_mut(|m| m.stop_text_input());
+                    }
+                }
+                if let (true, Some(webview)) = (over, &webview) {
+                    let action =
+                        if *state == ElementState::Pressed { MouseButtonAction::Down } else { MouseButtonAction::Up };
+                    let button = match button {
+                        winit::event::MouseButton::Right => MouseButton::Secondary,
+                        winit::event::MouseButton::Middle => MouseButton::Auxiliary,
+                        _ => MouseButton::Primary,
+                    };
+                    webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+                        action,
+                        button,
+                        self.mouse.into(),
+                    )));
+                    return;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if over_page(self.mouse) => {
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (*x as f64 * 76., *y as f64 * 76.),
+                    MouseScrollDelta::PixelDelta(p) => (p.x, p.y),
+                };
+                if let Some(webview) = &webview {
+                    let delta = WheelDelta { x, y, z: 0., mode: WheelMode::DeltaPixel };
+                    webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(
+                        delta,
+                        self.mouse.into(),
+                        self.modifiers,
+                    )));
+                }
+                return;
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed && self.shortcut(event, webview.as_ref()) {
+                    return;
+                }
+                if self.page_focused {
+                    if let (ElementState::Pressed, Some(webview), Some(key)) = (event.state, &webview, page_key(event))
+                    {
+                        press_key(webview, key, self.modifiers);
+                    }
+                    return;
+                }
+            }
+            // Vietnamese and other input methods arrive here, not as keys.
+            WindowEvent::Ime(ime) if self.page_focused => {
+                let steps = match ime {
+                    Ime::Enabled => vec![(CompositionState::Start, String::new())],
+                    Ime::Preedit(text, _) => vec![(CompositionState::Update, text.clone())],
+                    Ime::Commit(text) => {
+                        vec![(CompositionState::Update, text.clone()), (CompositionState::End, text.clone())]
+                    }
+                    Ime::Disabled => vec![],
+                };
+                if let Some(webview) = &webview {
+                    for (state, data) in steps {
+                        webview.notify_input_event(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
+                            state,
+                            data,
+                        })));
+                    }
+                }
+                return;
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                for tab in &self.tabs {
+                    tab.webview.set_hidpi_scale_factor(Scale::new(*scale_factor as f32));
+                }
+            }
+            _ => {}
+        }
+        let _ = self.egui.on_window_event(&self.window, &event);
+    }
+
+    fn shortcut(&mut self, event: &KeyEvent, webview: Option<&WebView>) -> bool {
+        let main = if cfg!(target_os = "macos") { Modifiers::META } else { Modifiers::CONTROL };
+        let WinitKey::Character(c) = &event.logical_key else { return false };
+        if !self.modifiers.contains(main) {
+            return false;
+        }
+        let edit = |action| {
+            if let Some(webview) = webview.filter(|_| self.page_focused) {
+                webview.notify_input_event(InputEvent::EditingAction(action));
+                return true;
+            }
+            false
+        };
+        match c.as_str() {
+            "c" => return edit(ClipboardAction::Copy),
+            "x" => return edit(ClipboardAction::Cut),
+            "v" => return edit(ClipboardAction::Paste),
+            "l" => {
+                self.shell.focus_location = true;
+                self.page_focused = false;
+            }
+            "t" => self.shell.cmds.push(Cmd::NewTab),
+            "w" => self.shell.cmds.push(Cmd::Close(self.shell.active)),
+            "r" => self.shell.cmds.push(Cmd::Reload),
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn page_key(event: &KeyEvent) -> Option<Key> {
+    let named = match &event.logical_key {
+        WinitKey::Character(c) => return Some(Key::Character(c.to_string())),
+        WinitKey::Named(named) => named,
+        _ => return None,
+    };
+    Some(Key::Named(match named {
+        WinitNamed::Space => return Some(Key::Character(" ".into())),
+        WinitNamed::Enter => NamedKey::Enter,
+        WinitNamed::Tab => NamedKey::Tab,
+        WinitNamed::Backspace => NamedKey::Backspace,
+        WinitNamed::Delete => NamedKey::Delete,
+        WinitNamed::Escape => NamedKey::Escape,
+        WinitNamed::ArrowUp => NamedKey::ArrowUp,
+        WinitNamed::ArrowDown => NamedKey::ArrowDown,
+        WinitNamed::ArrowLeft => NamedKey::ArrowLeft,
+        WinitNamed::ArrowRight => NamedKey::ArrowRight,
+        WinitNamed::Home => NamedKey::Home,
+        WinitNamed::End => NamedKey::End,
+        WinitNamed::PageUp => NamedKey::PageUp,
+        WinitNamed::PageDown => NamedKey::PageDown,
+        _ => return None,
+    }))
+}
+
+/// Address bar text: an address if it looks like one, else a search.
+fn address(text: &str) -> Url {
+    let text = text.trim();
+    if let Ok(url) = crate::web_url(text) {
+        return url;
+    }
+    if !text.contains(' ')
+        && (text.contains('.') || text.starts_with("localhost"))
+        && let Ok(url) = Url::parse(&format!("https://{text}"))
+    {
+        return url;
+    }
+    Url::parse_with_params("https://duckduckgo.com/html/", [("q", text)]).expect("fixed address")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_bar_tells_addresses_from_searches() {
+        assert_eq!(address("example.com").as_str(), "https://example.com/");
+        assert_eq!(address("http://a.com/x").as_str(), "http://a.com/x");
+        assert!(address("quán bar quận 1").as_str().starts_with("https://duckduckgo.com/html/?q="));
+        assert!(address("file:///etc/passwd").as_str().starts_with("https://duckduckgo.com/"));
+    }
+}

@@ -1,0 +1,53 @@
+# USS — First 9Agent prototype on Servo
+
+**Task:** servo-prototype
+**Opened:** 2026-12-24
+**Status:** In Progress
+**Branch:** `claude/servo-prototype`  ·  **PR:** none yet
+
+## Intake gate
+- [x] **Scope:** new Rust desktop app in this repository; no existing code to change
+- [x] **Type:** feature
+- [x] **Access:** repository yes; Rust 1.99.1 and CMake installed with the owner's approval; Claude API key not provided
+- [x] **Deadline:** none given
+- [x] **Failure modes checked:** FM-05 silent no-op, FM-06 timeouts, FM-07 one OS, FM-11 rule only in the prompt, FM-12 untrusted input
+
+## Goal
+9Agent opens its own browser window without Chromium. The owner runs a flow written in plain words, watches each
+agent work with its own cursor, several at once in separate tabs, and gets a report file.
+
+## Decisions
+- **Engine:** Servo 0.9.0, pinned. The owner agreed to a fork; until a patch is needed, the published crate is used,
+  because a fork without changes only adds upkeep. Servo's JavaScript engine is Mozilla's SpiderMonkey (C++).
+- **Not Chromium:** the owner's decision.
+- **Agent loop:** runs on the user's computer with their own API key, through the official Claude Rust SDK.
+- **CAPTCHA:** the agent stops and the person completes it. 9Agent does not solve or avoid CAPTCHAs.
+- **Rules enforced in code, not only in the prompt:** http and https only; no typing into password, card or one-time
+  code fields; a yes from the person before clicks such as buy, send or delete; at most 40 steps.
+
+## Acceptance
+- [x] A window with tabs loads real websites
+- [x] An agent clicks, types and scrolls with a visible cursor
+- [x] Three agents work at the same time in separate tabs
+- [x] A flow file produces a report file (scripted steps)
+- [x] A CAPTCHA pauses the agent (checked on a stand-in page; continuing after a real Google CAPTCHA is untested)
+- [ ] A Claude-driven flow finishes (needs the owner's API key)
+- [x] Unit tests and clippy pass
+
+## Checklist
+| # | Role | Work | Evidence | Status |
+|---|------|------|----------|--------|
+| 1 | DEV | Check Servo on Google, DuckDuckGo, Bing, Wikipedia | Google: CAPTCHA; the others loaded | ☑ |
+| 2 | DEV | Window, tabs, violet and blue interface | `src/app.rs`, `src/ui.rs` | ☑ |
+| 3 | DEV | Agent loop, cursor, flows, reports | `src/agent.rs`, `src/tab.rs`, `src/flow.rs` | ☑ |
+| 4 | QA | Run `flows/demo.toml` with three agents | `cargo run -- --run flows/demo.toml`: 3 of 3 reports saved | ☑ |
+| 5 | QA | Run a flow with a real model | | ☐ |
+
+## Log
+- 2026-12-24: Servo 0.9.0's official Mac build, headless: Google Search returned a CAPTCHA on the first request.
+- 2026-12-24: 9Agent's own window, scripted agents. Google Search loaded and gave results in two runs, with no CAPTCHA.
+  Three agents finished together. Memory footprint about 510 MB with three tabs, 530 MB with one Google results tab
+  (development build, no comparison with another browser made).
+- 2026-12-24: A click on "Buy now" waited for an answer; yes clicked it, no did not. The yes and no were given by a
+  temporary test build, not by pressing the buttons. Typing into a password field was refused.
+- Known gaps: no schedule yet, no choosing from drop-down lists, no Windows run, Google's left column is partly covered.

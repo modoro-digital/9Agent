@@ -1,0 +1,34 @@
+# Runs fixed steps without a model: no API key, no cost.
+name = "Demo"
+
+[[agent]]
+name = "Tìm kiếm"
+start = "https://duckduckgo.com/html/"
+steps = []
+script = [
+  { tool = "read_page" },
+  { tool = "type_text", label = "text \"", input = { text = "bars in Ho Chi Minh City", submit = true } },
+  { tool = "scroll", input = { direction = "down" } },
+  { tool = "save_report", input = { markdown = "# Search results\n\n{page}" } },
+]
+
+[[agent]]
+name = "Wikipedia"
+start = "https://en.wikipedia.org/wiki/Bar"
+steps = []
+script = [
+  { tool = "read_page" },
+  { tool = "click", label = "Bar (establishment)" },
+  { tool = "scroll", input = { direction = "down" } },
+  { tool = "save_report", input = { markdown = "# Bar\n\n{page}" } },
+]
+
+[[agent]]
+name = "Example"
+start = "https://example.com/"
+steps = []
+script = [
+  { tool = "read_page" },
+  { tool = "click", label = "link \"" },
+  { tool = "save_report", input = { markdown = "# Example\n\n{page}" } },
+]

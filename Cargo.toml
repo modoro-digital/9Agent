@@ -1,0 +1,46 @@
+[package]
+name = "nineagent"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "An AI browser on the Servo engine, with visible agents working in parallel tabs"
+repository = "https://github.com/modoro-digital/9Agent"
+publish = false
+
+[[bin]]
+name = "9agent"
+path = "src/main.rs"
+
+[dependencies]
+# The engine. Pinned: Servo's embedding API still changes between releases.
+servo = { version = "=0.9.0", features = ["default_web_features"] }
+winit = "0.30.13"
+euclid = "0.22"
+url = "2.5"
+# Servo needs a process-wide TLS provider installed by its embedder.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+# Test screenshots of the window (NINEAGENT_SHOTS).
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Browser UI around the page; same versions Servo's own shell uses.
+egui = "0.34.3"
+egui-winit = "0.34.3"
+egui_glow = { version = "0.34.3", features = ["winit"] }
+# Official Claude SDK. Async only, so agents run on a small Tokio runtime.
+anthropic = "0.5"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Flow files.
+toml = "0.9"
+
+[dev-dependencies]
+anthropic = { version = "0.5", features = ["test-util"] }
+
+# Optimise the engine once; keep our own code quick to rebuild.
+[profile.dev]
+debug = false
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.servo-script]
+codegen-units = 16

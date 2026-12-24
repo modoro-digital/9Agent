@@ -1,0 +1,320 @@
+//! Toolbar, tab strip, agent panel, and the agents' cursors over the pages.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use egui::{
+    Color32, CornerRadius, Frame, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
+    Vec2,
+};
+use servo::{LoadStatus, RenderingContext};
+
+use crate::flow::Flow;
+use crate::tab::{State, Tab};
+
+// Violet to blue, on a near-black navy.
+const BG: Color32 = Color32::from_rgb(13, 12, 34);
+const PANEL: Color32 = Color32::from_rgb(22, 20, 54);
+const RAISED: Color32 = Color32::from_rgb(40, 36, 92);
+const VIOLET: Color32 = Color32::from_rgb(124, 92, 255);
+const BLUE: Color32 = Color32::from_rgb(64, 132, 255);
+const TEXT: Color32 = Color32::from_rgb(232, 232, 250);
+const MUTED: Color32 = Color32::from_rgb(160, 158, 200);
+const WARN: Color32 = Color32::from_rgb(255, 196, 92);
+const GOOD: Color32 = Color32::from_rgb(92, 224, 170);
+const BAD: Color32 = Color32::from_rgb(255, 122, 140);
+/// Told apart by hue, all within violet to cyan.
+const AGENTS: [Color32; 5] =
+    [VIOLET, BLUE, Color32::from_rgb(214, 92, 255), Color32::from_rgb(48, 190, 240), Color32::from_rgb(104, 88, 200)];
+
+pub enum Cmd {
+    Go(String),
+    Back,
+    Forward,
+    Reload,
+    NewTab,
+    Select(u64),
+    Close(u64),
+    Run(Flow),
+    Answer(u64, bool),
+    Stop(u64),
+    OpenReport(PathBuf),
+}
+
+pub struct Shell {
+    pub location: String,
+    pub editing: bool,
+    pub focus_location: bool,
+    /// Show every agent's page at once.
+    pub grid: bool,
+    pub active: u64,
+    pub key: String,
+    pub model: String,
+    pub flows: Vec<(PathBuf, Result<Flow, String>)>,
+    pub notice: Option<String>,
+    pub cmds: Vec<Cmd>,
+}
+
+pub fn style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    // egui's own font lacks Vietnamese letters.
+    for path in ["/System/Library/Fonts/Supplemental/Arial.ttf", r"C:\Windows\Fonts\segoeui.ttf"] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert("system".into(), Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "system".into());
+            break;
+        }
+    }
+    ctx.set_fonts(fonts);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = Vec2::new(8., 6.);
+        s.spacing.button_padding = Vec2::new(10., 5.);
+        let v = &mut s.visuals;
+        v.panel_fill = PANEL;
+        v.window_fill = PANEL;
+        v.extreme_bg_color = BG;
+        v.override_text_color = Some(TEXT);
+        v.selection.bg_fill = VIOLET;
+        for (w, fill) in
+            [(&mut v.widgets.inactive, RAISED), (&mut v.widgets.hovered, VIOLET), (&mut v.widgets.active, BLUE)]
+        {
+            w.weak_bg_fill = fill;
+            w.bg_fill = fill;
+            w.corner_radius = CornerRadius::same(8);
+        }
+    });
+}
+
+/// Draws one frame and returns where the active page is, in points. `None` in the grid view.
+pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
+    let bar = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 7));
+    Panel::top("tabs").frame(bar).show_inside(ui, |ui| tab_strip(ui, shell, tabs));
+    Panel::top("toolbar").frame(bar).show_inside(ui, |ui| toolbar(ui, shell, tabs));
+    Panel::right("agents").exact_size(300.).frame(bar).show_inside(ui, |ui| agent_panel(ui, shell, tabs));
+
+    let area = ui.available_rect_before_wrap();
+    if !shell.grid {
+        if let Some((ix, tab)) = tabs.iter().enumerate().find(|(_, t)| t.id == shell.active) {
+            page(ui, tab, ix, area);
+        }
+        return Some(area);
+    }
+    ui.painter().rect_filled(area, 0., BG);
+    let cols = (tabs.len() as f32).sqrt().ceil().max(1.);
+    let rows = (tabs.len() as f32 / cols).ceil().max(1.);
+    let cell = Vec2::new(area.width() / cols, area.height() / rows);
+    // Tiles keep the page's shape, so nothing is stretched.
+    let scale = ((cell.x - 16.) / area.width()).min((cell.y - 38.) / area.height());
+    for (ix, tab) in tabs.iter().enumerate() {
+        let at =
+            area.min + Vec2::new((ix as f32 % cols).floor() * cell.x + 8., (ix as f32 / cols).floor() * cell.y + 28.);
+        let rect = Rect::from_min_size(at, area.size() * scale);
+        ui.painter().text(
+            at - Vec2::new(0., 4.),
+            egui::Align2::LEFT_BOTTOM,
+            short(&tab.title(), 40),
+            egui::FontId::proportional(13.),
+            TEXT,
+        );
+        page(ui, tab, ix, rect);
+        ui.painter().rect_stroke(rect, 0., Stroke::new(2.0_f32, AGENTS[ix % AGENTS.len()]), egui::StrokeKind::Outside);
+        if ui.interact(rect, ui.id().with(tab.id), Sense::click()).clicked() {
+            shell.cmds.push(Cmd::Select(tab.id));
+        }
+    }
+    None
+}
+
+fn tab_strip(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
+    ScrollArea::horizontal().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            for (ix, tab) in tabs.iter().enumerate() {
+                let on = tab.id == shell.active && !shell.grid;
+                let dot = if tab.agent.is_some() { "● " } else { "" };
+                let title =
+                    RichText::new(format!("{dot}{}", short(&tab.title(), 22))).color(if on { TEXT } else { MUTED });
+                let edge = if tab.agent.is_some() { AGENTS[ix % AGENTS.len()] } else { Color32::TRANSPARENT };
+                let button =
+                    egui::Button::new(title).fill(if on { RAISED } else { BG }).stroke(Stroke::new(1.5_f32, edge));
+                if ui.add(button).clicked() {
+                    shell.cmds.push(Cmd::Select(tab.id));
+                }
+                if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                    shell.cmds.push(Cmd::Close(tab.id));
+                }
+            }
+            if ui.button("+").on_hover_text("New tab").clicked() {
+                shell.cmds.push(Cmd::NewTab);
+            }
+            if ui.selectable_label(shell.grid, "All tabs").clicked() {
+                shell.grid = !shell.grid;
+            }
+        });
+    });
+}
+
+fn toolbar(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
+    let Some(tab) = tabs.iter().find(|t| t.id == shell.active) else { return };
+    if !shell.editing {
+        shell.location = tab.webview.url().map(|u| u.to_string()).unwrap_or_default();
+    }
+    ui.horizontal(|ui| {
+        if ui.add_enabled(tab.webview.can_go_back(), egui::Button::new("<")).clicked() {
+            shell.cmds.push(Cmd::Back);
+        }
+        if ui.add_enabled(tab.webview.can_go_forward(), egui::Button::new(">")).clicked() {
+            shell.cmds.push(Cmd::Forward);
+        }
+        let loading = tab.webview.load_status() != LoadStatus::Complete;
+        if ui.button(if loading { "Loading" } else { "Reload" }).clicked() {
+            shell.cmds.push(Cmd::Reload);
+        }
+        let field = ui.add(
+            TextEdit::singleline(&mut shell.location)
+                .hint_text("Search or enter an address")
+                .desired_width(f32::INFINITY)
+                .margin(Margin::symmetric(12, 6)),
+        );
+        if std::mem::take(&mut shell.focus_location) {
+            field.request_focus();
+        }
+        shell.editing = field.has_focus();
+        if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            shell.cmds.push(Cmd::Go(shell.location.clone()));
+        }
+    });
+}
+
+fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.label(RichText::new("9Agent").size(20.).strong().color(VIOLET));
+        if let Some(notice) = &shell.notice {
+            ui.colored_label(BAD, notice);
+        }
+        ui.add_space(4.);
+        ui.label(RichText::new("Flows").strong());
+        for (path, flow) in &shell.flows {
+            match flow {
+                Ok(flow) => {
+                    ui.horizontal(|ui| {
+                        if ui.button("Run").clicked() {
+                            shell.cmds.push(Cmd::Run(flow.clone()));
+                        }
+                        let n = flow.agents.len();
+                        ui.label(format!("{} ({n} agent{})", flow.name, if n == 1 { "" } else { "s" }));
+                    });
+                }
+                Err(e) => {
+                    ui.colored_label(BAD, format!("{}: {e}", path.display()));
+                }
+            }
+        }
+        ui.collapsing("Model", |ui| {
+            ui.label("Claude API key, kept until you quit");
+            ui.add(TextEdit::singleline(&mut shell.key).password(true).desired_width(f32::INFINITY));
+            ui.label("Model");
+            ui.add(TextEdit::singleline(&mut shell.model).desired_width(f32::INFINITY));
+        });
+        ui.separator();
+        ui.label(RichText::new("Agents").strong());
+        for (ix, tab) in tabs.iter().enumerate() {
+            let Some(agent) = &tab.agent else { continue };
+            Frame::new()
+                .fill(BG)
+                .corner_radius(10)
+                .inner_margin(10)
+                .stroke(Stroke::new(1.0_f32, AGENTS[ix % AGENTS.len()]))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if ui.link(RichText::new(&agent.name).strong()).clicked() {
+                            shell.cmds.push(Cmd::Select(tab.id));
+                        }
+                        if matches!(agent.state, State::Working | State::NeedsPerson(_) | State::Approval(_))
+                            && ui.small_button("Stop").clicked()
+                        {
+                            shell.cmds.push(Cmd::Stop(tab.id));
+                        }
+                    });
+                    match &agent.state {
+                        State::Working => drop(ui.colored_label(MUTED, "Working")),
+                        State::Stopped => drop(ui.colored_label(MUTED, "Stopped")),
+                        State::Failed(e) => drop(ui.colored_label(BAD, e)),
+                        State::Done(path) => {
+                            ui.colored_label(GOOD, "Report saved");
+                            if ui.button("Open report").clicked() {
+                                shell.cmds.push(Cmd::OpenReport(path.clone()));
+                            }
+                        }
+                        State::NeedsPerson(request) => {
+                            ui.colored_label(WARN, request);
+                            if ui.button("Continue").clicked() {
+                                shell.cmds.push(Cmd::Answer(tab.id, true));
+                            }
+                        }
+                        State::Approval(request) => {
+                            ui.colored_label(WARN, request);
+                            ui.horizontal(|ui| {
+                                for (text, yes) in [("Allow once", true), ("Don't allow", false)] {
+                                    if ui.button(text).clicked() {
+                                        shell.cmds.push(Cmd::Answer(tab.id, yes));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    for line in agent.log.iter().rev().take(5).rev() {
+                        ui.label(RichText::new(short(line, 90)).size(12.).color(MUTED));
+                    }
+                });
+        }
+    });
+}
+
+fn page(ui: &Ui, tab: &Tab, ix: usize, rect: Rect) {
+    if let Some(blit) = tab.ctx.render_to_parent_callback() {
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                let v = info.viewport_in_pixels();
+                blit(
+                    painter.gl(),
+                    euclid::Rect::new(
+                        euclid::Point2D::new(v.left_px, v.from_bottom_px),
+                        euclid::Size2D::new(v.width_px, v.height_px),
+                    ),
+                );
+            })),
+        });
+    }
+    let Some(agent) = &tab.agent else { return };
+    if matches!(agent.state, State::Done(_) | State::Failed(_) | State::Stopped) {
+        return;
+    }
+    let size = tab.ctx.size();
+    let at = rect.min
+        + Vec2::new(tab.cursor.x / size.width as f32 * rect.width(), tab.cursor.y / size.height as f32 * rect.height());
+    cursor(ui, at, AGENTS[ix % AGENTS.len()], &agent.name, tab.clicked.map(|t| t.elapsed().as_secs_f32() / 0.6));
+}
+
+fn cursor(ui: &Ui, at: Pos2, color: Color32, name: &str, click: Option<f32>) {
+    let p = ui.painter();
+    if let Some(t) = click.filter(|t| *t < 1.) {
+        p.circle_stroke(at, 6. + 24. * t, Stroke::new(3.0_f32, color.gamma_multiply(1. - t)));
+    }
+    let arrow = vec![at, at + Vec2::new(5., 20.), at + Vec2::new(17., 13.)];
+    p.add(egui::Shape::convex_polygon(arrow, color, Stroke::new(2.0_f32, Color32::WHITE)));
+    let text = p.layout_no_wrap(name.to_owned(), egui::FontId::proportional(13.), Color32::WHITE);
+    let label = Rect::from_min_size(at + Vec2::new(16., 18.), text.size() + Vec2::new(14., 6.));
+    p.rect_filled(label, 9., color);
+    p.galley(label.min + Vec2::new(7., 3.), text, Color32::WHITE);
+}
+
+fn short(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    text.chars().take(max - 1).chain(['…']).collect()
+}
