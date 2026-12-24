@@ -27,6 +27,9 @@ const KEY_GAP: Duration = Duration::from_millis(35);
 const SETTLE_MIN: Duration = Duration::from_millis(900);
 const SETTLE_MAX: Duration = Duration::from_secs(20);
 const SCRIPT_MAX: Duration = Duration::from_secs(20);
+/// How far, in CSS pixels, an element may drift while the cursor travels and still be clicked.
+const STILL: f32 = 4.;
+const MOVES_MAX: u8 = 3;
 const RETRY: Duration = Duration::from_millis(300);
 
 /// A click on one of these needs the person's yes. The list errs towards asking.
@@ -100,6 +103,9 @@ struct Job {
     asked: Instant,
     /// The step the person said yes to. Checked again before the click, since the page may have changed.
     allowed: Option<String>,
+    /// Where the cursor has moved to and for which step. Checked once more just before the click.
+    arrived: Option<(DevicePoint, String)>,
+    moves: u8,
 }
 
 pub struct Tab {
@@ -169,7 +175,7 @@ impl Tab {
             }
         };
         let locate = matches!(phase, Phase::Locate);
-        self.job = Some(Job { action, reply, phase, asked: now, allowed: None });
+        self.job = Some(Job { action, reply, phase, asked: now, allowed: None, arrived: None, moves: 0 });
         if locate {
             self.ask_page("locate", proxy);
         }
@@ -230,12 +236,12 @@ impl Tab {
                 self.cursor = *from + (*to - *from) * ease;
                 let point = self.cursor.into();
                 if t >= 1. {
-                    job.phase = Phase::Press { until: now + PRESS };
-                    self.clicked = Some(now);
+                    job.phase = Phase::Locate;
+                    job.asked = now;
                 }
                 self.webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(point)));
                 if t >= 1. {
-                    self.mouse(MouseButtonAction::Down);
+                    self.ask_page("locate", proxy);
                 }
             }
             Phase::Press { until } => {
@@ -288,7 +294,9 @@ impl Tab {
             return self.finish(Err("Agents may not open or read local or private addresses.".into()));
         }
         let Some(job) = &mut self.job else { return };
-        let page = result.and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
+        let page = result.and_then(|t| {
+            serde_json::from_str::<Value>(&t).map_err(|_| "The page gave an answer that could not be used.".into())
+        });
         let page = match page {
             // The page is being replaced; ask the new one.
             Err(_) if matches!(job.phase, Phase::Snapshot) => {
@@ -302,7 +310,13 @@ impl Tab {
             Ok(page) => page,
         };
         if let Some(error) = page["error"].as_str() {
-            return self.finish(Err(error.into()));
+            // The page can forge this answer, so its own words never reach the model.
+            return self.finish(Err(match error {
+                "gone" => "That element is not on the page now. Call read_page.",
+                "covered" => "That element is covered by something else, such as a banner.",
+                _ => "The page gave an answer that could not be used.",
+            }
+            .into()));
         }
         match job.phase {
             Phase::Locate => self.located(&page),
@@ -347,19 +361,47 @@ impl Tab {
             ),
         };
         let sensitive = sensitive && job.allowed.as_ref() != Some(&what);
+        if !sensitive && let Some((at, step)) = &job.arrived {
+            if *step != what {
+                return self.finish(Err("The element changed before the click. Call read_page.".into()));
+            }
+            if (to - *at).length() <= STILL * scale {
+                let now = Instant::now();
+                if let Some(job) = &mut self.job {
+                    job.phase = Phase::Press { until: now + PRESS };
+                }
+                self.clicked = Some(now);
+                return self.mouse(MouseButtonAction::Down);
+            }
+            if job.moves >= MOVES_MAX {
+                return self.finish(Err("The element keeps moving, so it could not be clicked.".into()));
+            }
+        }
         // Logged only now, so text refused above never shows on screen.
         let doing = match &job.action {
-            _ if sensitive => format!("Waits for your answer: {what}"),
-            Action::Type { text, .. } => format!("Types \"{text}\""),
-            _ => format!("Clicks \"{label}\""),
+            _ if sensitive => Some(format!("Waits for your answer: {what}")),
+            _ if job.arrived.is_some() => None,
+            Action::Type { text, .. } => Some(format!("Types \"{text}\"")),
+            _ => Some(format!("Clicks \"{label}\"")),
         };
-        self.log(doing);
-        let from = self.cursor;
-        if let Some(job) = &mut self.job {
-            job.phase = if sensitive { Phase::Hold } else { Phase::Glide { from, to, start: Instant::now() } };
+        if let Some(doing) = doing {
+            self.log(doing);
         }
+        let from = self.cursor;
         if sensitive {
             self.cursor = to;
+        }
+        if let Some(job) = &mut self.job {
+            if sensitive {
+                job.phase = Phase::Hold;
+                job.arrived = None;
+            } else {
+                job.phase = Phase::Glide { from, to, start: Instant::now() };
+                job.arrived = Some((to, what.clone()));
+                job.moves += 1;
+            }
+        }
+        if sensitive {
             self.set_state(State::Approval(what));
         }
     }
@@ -383,7 +425,7 @@ impl Tab {
         self.webview.evaluate_javascript(format!("({PAGE_JS})('{op}',{id},{offset})"), move |result| {
             let result = match result {
                 Ok(JSValue::String(text)) => Ok(text),
-                other => Err(format!("{other:?}")),
+                _ => Err("The page could not run the request.".into()),
             };
             let _ = proxy.send_event(AppEvent::Script(tab, no, result));
         });

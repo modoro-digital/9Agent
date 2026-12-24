@@ -42,7 +42,7 @@
   }
 
   const e = store.items[id];
-  if (!e || !e.isConnected) return JSON.stringify({ error: `No element [${id}] on this page now. Call read_page.` });
+  if (!e || !e.isConnected) return JSON.stringify({ error: "gone" });
   if (op === "select") {
     e.focus();
     if (e.select) e.select();
@@ -55,7 +55,7 @@
   const hit = document.elementFromPoint(x, y);
   const owner = hit && hit.closest("label");
   if (!hit || !(e.contains(hit) || hit.contains(e) || (owner && owner.control === e))) {
-    return JSON.stringify({ error: `Element [${id}] is covered by something else, such as a banner.` });
+    return JSON.stringify({ error: "covered" });
   }
   // Read through the prototype: a field named "method" would hide the form's own.
   const method = e.form && (e.hasAttribute("formmethod") ? e.formMethod :

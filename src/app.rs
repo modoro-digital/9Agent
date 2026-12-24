@@ -38,7 +38,8 @@ const FRAME: Duration = Duration::from_millis(16);
 #[derive(Default)]
 struct Inbox {
     repaint: RefCell<Vec<WebView>>,
-    popups: RefCell<Vec<CreateNewWebViewRequest>>,
+    /// With the start page of the agent whose tab asked, if any.
+    popups: RefCell<Vec<(CreateNewWebViewRequest, Option<Url>)>>,
     crashed: RefCell<Vec<WebView>>,
     /// Tabs worked by agents, with the page each one's flow starts on.
     agents: RefCell<HashMap<WebViewId, Url>>,
@@ -48,8 +49,9 @@ impl WebViewDelegate for Inbox {
     fn notify_new_frame_ready(&self, webview: WebView) {
         self.repaint.borrow_mut().push(webview);
     }
-    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
-        self.popups.borrow_mut().push(request);
+    fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
+        let start = self.agents.borrow().get(&parent.id()).cloned();
+        self.popups.borrow_mut().push((request, start));
     }
     /// No website may send a tab to a local file or another program.
     fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
@@ -269,8 +271,13 @@ impl Browser {
     fn pump(&mut self) {
         self.servo.spin_event_loop();
         let popups = self.inbox.popups.take();
-        for request in popups {
-            self.add_tab(|ctx| request.builder(ctx));
+        for (request, start) in popups {
+            let id = self.add_tab(|ctx| request.builder(ctx));
+            // A popup keeps the limits of the agent's tab it came from.
+            if let (Some(start), Some(tab)) = (start, self.tab(id)) {
+                let webview = tab.webview.id();
+                self.inbox.agents.borrow_mut().insert(webview, start);
+            }
         }
         let crashed = self.inbox.crashed.take();
         for webview in crashed {

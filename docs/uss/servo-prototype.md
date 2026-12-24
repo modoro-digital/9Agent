@@ -56,3 +56,6 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - 2026-12-24: Fixed the findings of an automated security review and checked each one in the running browser.
   Still open: after a redirect to a private address the request itself is sent, though the agent cannot read the
   answer; a public name that resolves to a private address is not caught; agents may visit any public site unasked.
+- 2026-12-24: Second review. Popups keep the limits of the agent's tab, an element is checked again when the cursor
+  arrives, and error text from a page no longer reaches the model. The redirect and name-lookup gaps above stay open:
+  closing them needs a filtering proxy between Servo and the network, which should come before daily unattended runs.
