@@ -1,4 +1,4 @@
-//! Keeps the Claude API key in the macOS Keychain, only when the person asks for it.
+//! Keeps the API keys for Claude and Composio in the macOS Keychain, only when the person asks for it.
 //!
 //! Left out on purpose: any other place to save a key, such as a file. Elsewhere the key is kept until you quit.
 
@@ -6,6 +6,7 @@ use security_framework::passwords::{delete_generic_password, get_generic_passwor
 
 const SERVICE: &str = "9Flow";
 const ACCOUNT: &str = "Claude API key";
+const COMPOSIO: &str = "Composio API key";
 /// errSecItemNotFound
 const NOT_FOUND: i32 = -25300;
 
@@ -20,6 +21,14 @@ pub fn load() -> Result<Option<String>, String> {
 
 pub fn forget() -> Result<(), String> {
     forget_as(ACCOUNT)
+}
+
+pub fn save_composio(key: &str) -> Result<(), String> {
+    save_as(COMPOSIO, key)
+}
+
+pub fn load_composio() -> Result<Option<String>, String> {
+    load_as(COMPOSIO)
 }
 
 fn save_as(account: &str, key: &str) -> Result<(), String> {

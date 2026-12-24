@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::approvals::Approvals;
 use crate::limits::{Limits, Permissions};
 use crate::motion::Motion;
+use crate::sends::Place;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -71,6 +72,8 @@ pub enum Kind {
     Fill,
     Ask,
     Report,
+    /// Passes the report on, to a place that is kept in `sends.toml`.
+    Send,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -100,6 +103,9 @@ pub struct Step {
     /// What was done when this last worked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub done: Vec<ScriptStep>,
+    /// Where a `send` step goes, once the person has chosen.
+    #[serde(skip)]
+    pub place: Option<Place>,
 }
 
 impl Step {
@@ -107,7 +113,7 @@ impl Step {
     pub fn repeats(&self) -> bool {
         match self.kind {
             Kind::Report => false,
-            Kind::Ask => true,
+            Kind::Ask | Kind::Send => true,
             Kind::Read => self.decide == Some(false),
             Kind::Open | Kind::Do | Kind::Fill if self.done.is_empty() => false,
             Kind::Open | Kind::Do | Kind::Fill => self.decide == Some(false) || self.chooses(),
@@ -283,12 +289,52 @@ pub fn save(flow: &Flow, dir: &Path, old: Option<&Path>) -> Result<PathBuf, Stri
     }
     let path = write_new(dir, &flow.name, "toml", &text)?;
     let home = Path::new("");
-    if let Err(e) = crate::approvals::forget(home, &path).and_then(|()| crate::schedule::forget(home, &path)) {
+    if let Err(e) = forget(home, &path) {
         // Better no flow than one with another one's approvals or schedule.
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
     Ok(path)
+}
+
+/// What the person set for a flow that was at this place before is not meant for the new one.
+fn forget(home: &Path, path: &Path) -> Result<(), String> {
+    crate::approvals::forget(home, path)?;
+    crate::schedule::forget(home, path)?;
+    crate::sends::forget(home, path)
+}
+
+/// Adds a step at the end that sends the report, and returns its name.
+pub fn add_send(path: &Path, name: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let (text, name) = with_send(&text, name)?;
+    std::fs::write(path, text).map(|()| name).map_err(|e| e.to_string())
+}
+
+fn with_send(text: &str, name: &str) -> Result<(String, String), String> {
+    let flow = parse(text)?;
+    let taken = |n: &str| flow.steps.iter().any(|s| s.name == n);
+    let names = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}")));
+    let name = names.into_iter().find(|n| !taken(n)).expect("there is always a next number");
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let steps = doc.get_mut("step").and_then(|s| s.as_array_of_tables_mut());
+    let mut table = toml_edit::Table::new();
+    for (key, value) in [("do", "send"), ("name", &name), ("prompt", "Send the report")] {
+        table[key] = toml_edit::value(value);
+    }
+    steps.ok_or("its steps are not written as [[step]]")?.push(table);
+    let text = doc.to_string();
+    parse(&text)?;
+    Ok((text, name))
+}
+
+pub fn remove_send(path: &Path, name: &str) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let at = parse(&text)?.steps.iter().position(|s| s.kind == Kind::Send && s.name == name);
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let steps = doc.get_mut("step").and_then(|s| s.as_array_of_tables_mut());
+    steps.zip(at).map(|(s, at)| s.remove(at)).ok_or("that step is gone")?;
+    std::fs::write(path, doc.to_string()).map_err(|e| e.to_string())
 }
 
 /// Writes `name.ext`, or `name-2.ext` and so on if taken. Never replaces a file.
@@ -406,6 +452,10 @@ pub fn load(path: &Path) -> Result<Flow, String> {
     let mut flow = parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
     flow.approvals = crate::approvals::load(Path::new(""), path);
     flow.path = Some(path.to_owned());
+    if flow.steps.iter().any(|s| s.kind == Kind::Send) {
+        let mut places = crate::sends::load(Path::new(""), path);
+        flow.steps.iter_mut().filter(|s| s.kind == Kind::Send).for_each(|s| s.place = places.remove(&s.name));
+    }
     Ok(flow)
 }
 
@@ -427,6 +477,17 @@ pub fn load_dir(dir: &Path) -> Vec<(PathBuf, Result<Flow, String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_to_send_to_leaves_the_rest_of_the_file_alone() {
+        let text = "name = \"x\"\n# mine\n[[step]]\ndo = \"open\"\nname = \"Open\"\nprompt = \"\"\nurl = \"https://a.com\"\n\
+                    [[step]]\ndo = \"read\"\nname = \"Read\"\nprompt = \"\"\n";
+        let (once, first) = with_send(text, "Send to Slack").unwrap();
+        let (twice, second) = with_send(&once, "Send to Slack").unwrap();
+        assert!(twice.contains("# mine"));
+        assert_eq!((first.as_str(), second.as_str()), ("Send to Slack", "Send to Slack 2"));
+        assert_eq!(parse(&twice).unwrap().steps[3].kind, Kind::Send);
+    }
 
     #[test]
     fn shipped_flows_are_valid() {

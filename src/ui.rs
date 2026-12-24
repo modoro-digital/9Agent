@@ -18,6 +18,7 @@ use crate::history;
 use crate::limits::{Access, Permissions};
 use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::schedule::{self, Schedule};
+use crate::send_ui;
 use crate::settings::Settings;
 use crate::tab::{State, Tab};
 use crate::teach::Teach;
@@ -58,6 +59,7 @@ pub enum Cmd {
     #[cfg(target_os = "macos")]
     StartAtLogin(bool),
     SaveSettings(PathBuf, flow::Settings),
+    Send(send_ui::Cmd),
     #[cfg(target_os = "macos")]
     SaveKey,
     #[cfg(target_os = "macos")]
@@ -92,6 +94,7 @@ pub struct Shell {
     pub schedules: schedule::All,
     /// Earlier runs, oldest first.
     pub runs: Vec<history::Run>,
+    pub send: send_ui::Form,
     pub teach: Teach,
     pub chat: Chat,
     pub cmds: Vec<Cmd>,
@@ -495,6 +498,9 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     {
                         shell.cmds.push(Cmd::SaveSettings(path.clone(), flow.settings()));
                     }
+                    let mut sends = vec![];
+                    send_ui::section(ui, path, flow, &mut shell.send, &mut sends);
+                    shell.cmds.extend(sends.into_iter().map(Cmd::Send));
                     if approvals != flow.approvals {
                         shell.cmds.push(Cmd::SaveApprovals(path.clone(), flow.approvals.clone()));
                     }

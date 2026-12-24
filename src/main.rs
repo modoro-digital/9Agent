@@ -13,6 +13,7 @@
 //! schedule.rs when flows run by themselves   history.rs how earlier runs went
 //! profile.rs sign-ins, kept between starts   settings.rs the model to use
 //! background.rs working without a window   login.rs starting with the computer (macOS)
+//! sends.rs  where reports go   send_ui.rs choosing that   composio.rs apps through Composio
 //! mcp.rs    lets agents outside 9Flow work its tabs
 //!
 //! Left out on purpose, for now: bookmarks, history, downloads, extensions.
@@ -25,6 +26,7 @@ mod background;
 mod chat;
 #[cfg(unix)]
 mod codex;
+mod composio;
 mod flow;
 mod guard;
 mod history;
@@ -38,6 +40,8 @@ mod motion;
 mod profile;
 mod replay;
 mod schedule;
+mod send_ui;
+mod sends;
 mod settings;
 mod tab;
 mod teach;
@@ -76,6 +80,9 @@ pub enum AppEvent {
         action: agent::Action,
         reply: oneshot::Sender<Result<String, String>>,
     },
+    Composio(composio::News),
+    /// What came of sending a test.
+    Tried(Result<String, String>),
     /// From the menu bar.
     Show,
     StopFlows,

@@ -161,3 +161,11 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   is one try per site; Google decides this by itself and may ask another day.
 - 2026-12-24: Tenth review. `--run` reads the flow only after the home folder is set, so a folder somebody else made
   cannot bring approvals along.
+- 2026-12-24: Send the report (`sends.rs`, `composio.rs`, `send_ui.rs`): a step `do = "send"`; where it goes is kept beside the
+  flow in `sends.toml`.
+  - Against stand-ins on this computer, a scheduled flow without a window sent one report to a webhook, a folder and an
+    app, in 3 s with no AI. A webhook that answered 500, and a step without a place, each opened the window with the
+    reason. The form was filled in, tested and saved by clicks and text sent through the window's own input code.
+  - Composio is written from its public documentation. Not tested with a real key, a real Slack, or a real Discord.
+    Its documentation does not show the form of an action's fields; 9Flow expects a JSON schema.
+- 2026-12-24: Eleventh review. Flows started over MCP no longer use the person's "never ask".

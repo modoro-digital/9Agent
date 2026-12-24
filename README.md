@@ -26,6 +26,9 @@ Your flows, reports and settings are in `~/Library/Application Support/9Flow`. `
 - **In the background (Mac):** close the window and 9Flow goes on in the menu bar if a flow is scheduled. Scheduled flows run there silently. The window opens by itself, on the right tab and without taking the keyboard, only when a flow fails or needs you, for example to allow a purchase. To watch a flow instead, tick "Show the window while it runs". The menu bar icon says what is running, and can stop them or quit.
 - **Start at login (Mac):** turn it on under Settings, and 9Flow starts in the menu bar when you sign in to your computer. It is off until you do. Settings also has "Keep the computer awake while a flow runs". It cannot wake a computer that sleeps, or one with its lid closed.
 - **Slow or no network:** a first page that does not open is tried again for up to about a minute, then the run stops and says why, without using the AI.
+- **Send the report:** under a flow made of steps, add one or more places: a folder, a webhook (Slack, Discord, n8n, Zapier, Make or your own), or an app such as Slack, Gmail or Google Sheets through [Composio](https://composio.dev). You choose the place, the channel and the recipient in 9Flow; a website or the AI cannot change them. Saving a place is your approval, so later runs send without asking. "Send a test" tries it first. If it is unclear whether a report arrived, the run says so and does not send it twice.
+  - Composio is optional and a service of another company: it holds your sign-ins to those apps and sees the reports you send through it. It needs your own API key, kept in the macOS Keychain, and you connect the apps on its website.
+  - Places are kept in `sends.toml`, which only your user account can read, and never in the flow file.
 - **Earlier runs:** each flow shows when it last ran, whether it worked, what it cost, and how many of its last ten runs worked. The full list is in `runs.jsonl`.
 - **Sign-ins** are kept between starts in the `profile` folder, which only your user account can open. 9Flow does not encrypt it, so turn on FileVault and do not share that folder. Sign-ins from a session that crashed are lost, because they are saved when 9Flow quits.
 - **Never twice:** if a page does not show whether a step such as buy or send worked, the run stops and tells you. It does not try again.
@@ -46,6 +49,7 @@ codex mcp add 9flow -- "$PWD/target/debug/9flow" mcp
 ```
 
 - The window opens when the other agent opens its first tab, and closes when that agent disconnects. While you have a 9Flow window of your own open on the same folder, it is a separate window without your sign-ins and schedules.
+- A flow that another agent starts always asks before steps such as buy or send, even if you told 9Flow not to ask for that flow. Reports still go to the places you chose.
 - The same rules apply as for 9Flow's own agents. Questions such as "Click Buy now?" appear in the 9Flow window, and only you can answer them there.
 - Some clients give up on a step after a minute, before you may have answered. In Codex, raise `tool_timeout_sec` for this server. A step the client gave up on is dropped, even if you allow it later.
 - Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`. `--site example.com` limits it to that site, and `--read-only` makes it refuse steps such as buy or send.

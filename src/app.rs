@@ -30,6 +30,7 @@ use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
 use crate::approvals;
 #[cfg(target_os = "macos")]
 use crate::background::Background;
+use crate::composio;
 use crate::flow::{self, Flow};
 use crate::guard;
 use crate::history;
@@ -37,6 +38,8 @@ use crate::limits::{self, Limits};
 use crate::profile::{self, Profile};
 use crate::replay;
 use crate::schedule;
+use crate::send_ui;
+use crate::sends;
 use crate::settings;
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
@@ -195,6 +198,8 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Quit => event_loop.exit(),
+            AppEvent::Composio(news) => b.shell.send.news(news),
+            AppEvent::Tried(result) => b.shell.send.note = Some(result),
             AppEvent::Show => b.show(true),
             // A start in the background also counts as coming to the front.
             AppEvent::Activated if b.hidden_since.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) => b.show(true),
@@ -469,6 +474,7 @@ impl Browser {
             runs: history::load(home),
             flows: flow::load_dir(Path::new("flows")),
             notice: (!problems.is_empty()).then(|| problems.join(" ")),
+            send: Default::default(),
             teach: Default::default(),
             chat: Default::default(),
             cmds: vec![],
@@ -686,6 +692,53 @@ impl Browser {
         }
     }
 
+    fn send(&mut self, cmd: send_ui::Cmd, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        let (home, proxy) = (Path::new(""), proxy.clone());
+        let done = match cmd {
+            send_ui::Cmd::Add { flow, step, place } => {
+                let step = step.map_or_else(|| flow::add_send(&flow, &place.step_name()), Ok);
+                step.and_then(|step| sends::save(home, &flow, &step, Some(place)))
+            }
+            send_ui::Cmd::Remove { flow, step } => {
+                sends::save(home, &flow, &step, None).and_then(|()| flow::remove_send(&flow, &step))
+            }
+            send_ui::Cmd::Try(place) => {
+                let text = "This is a test from 9Flow.\n\n| Test |\n|---|\n| It works |\n".into();
+                let report = sends::Report { title: "Test from 9Flow".into(), text };
+                runtime.spawn(async move {
+                    let result = sends::deliver(&place, &report).await;
+                    let _ = proxy.send_event(AppEvent::Tried(result));
+                });
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            send_ui::Cmd::SaveKey(key) => {
+                let saved = crate::keychain::save_composio(&key);
+                self.shell.send.note = Some(saved.map(|()| "Saved in your Keychain.".into()));
+                return;
+            }
+            send_ui::Cmd::Accounts => {
+                runtime.spawn(async move {
+                    let found = async { composio::Client::saved()?.accounts().await }.await;
+                    let _ = proxy.send_event(AppEvent::Composio(composio::News::Accounts(found)));
+                });
+                return;
+            }
+            send_ui::Cmd::Tools { app, search } => {
+                runtime.spawn(async move {
+                    let found = async { composio::Client::saved()?.tools(&app, &search).await }.await;
+                    let _ = proxy.send_event(AppEvent::Composio(composio::News::Tools(found)));
+                });
+                return;
+            }
+        };
+        match done {
+            Ok(()) => self.shell.send.close(),
+            Err(e) => self.shell.send.note = Some(Err(e)),
+        }
+        self.shell.flows = flow::load_dir(Path::new("flows"));
+    }
+
     fn write_down(&mut self, run: history::Run) {
         if run.by == SCHEDULE && run.error.is_some() {
             notify("A scheduled flow did not work. Open 9Flow to see why.");
@@ -739,6 +792,7 @@ impl Browser {
                 result
             });
             if let Err(e) = started {
+                self.show(false);
                 self.write_down(history::Run {
                     flow: path,
                     agent: String::new(),
@@ -798,6 +852,9 @@ impl Browser {
             // Reading ends in a report, which only a model can write.
             steps.iter().any(|s| !s.repeats() || s.kind == flow::Kind::Read)
         };
+        if let Some(step) = steps.iter().find(|s| s.kind == flow::Kind::Send && s.place.is_none()) {
+            return Err(format!("\"{}\": {}.", step.name, replay::NO_PLACE));
+        }
         let (provider, key, name) = match self.model(needs_model) {
             Err(e) if needs_model => return Err(e),
             // A flow from memory runs without one, and says so if it does need it after all.
@@ -1045,6 +1102,7 @@ impl Browser {
                     Err(e) => Some(format!("Not scheduled: {e}")),
                 };
             }
+            Cmd::Send(cmd) => self.send(cmd, runtime, proxy),
             #[cfg(target_os = "macos")]
             Cmd::StartAtLogin(on) => {
                 self.shell.notice = crate::login::set(on).err().map(|e| format!("Not changed: {e}"));

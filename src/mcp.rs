@@ -92,6 +92,8 @@ impl Server {
                 let mut flow =
                     self.saved_flows().find(|f| f.name == wanted).ok_or("No flow has that name. Call list_flows.")?;
                 flow.permissions = flow.permissions.within(&self.limits.permissions)?;
+                // The person's yes was for their own runs. An agent could start this one again and again.
+                flow.approvals = Default::default();
                 // A flow's start page is trusted when the person runs it. Here another agent does.
                 for spec in &flow.agents {
                     self.check(&crate::web_url(&spec.start)?)?;

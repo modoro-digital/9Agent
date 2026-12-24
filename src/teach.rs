@@ -191,6 +191,7 @@ impl Teach {
                         choose,
                         take: None,
                         done: vec![],
+                        place: None,
                     };
                     self.steps.push(Taught { id: self.next_id, step, status: Status::Now });
                     self.log.push(Line::Step(self.next_id));
@@ -264,6 +265,7 @@ impl Teach {
             choose: None,
             take: None,
             done: vec![],
+            place: None,
         };
         let settled = self.steps.iter().map(|s| {
             let mut step = s.step.clone();

@@ -14,8 +14,10 @@ use winit::event_loop::EventLoopProxy;
 use crate::AppEvent;
 use crate::agent::{self, Action, Job, Kit, Msg, Part, Provider, Target};
 use crate::flow::{Kind, ScriptStep, Step, Take};
+use crate::sends;
 use crate::tab;
 
+pub const NO_PLACE: &str = "choose where it sends the report first, under Send the report";
 /// How often the page is read again before a result counts as wrong. Each reading waits for the page to settle.
 const LOOKS: usize = 4;
 /// How long something that belongs on the page may take to appear on it before the model is asked.
@@ -72,6 +74,19 @@ pub async fn run(
     let mut report = None;
     let mut ix = 0;
     while let Some(step) = steps.get(ix) {
+        if step.kind == Kind::Send {
+            if report.is_none() && run.owes_report() {
+                let text = run.ask_model(steps.len(), steps.len(), None).await?;
+                report = Some((agent::save_report(job, &text)?, text));
+            }
+            let (_, text) = report.as_ref().ok_or(format!("Step {}: there is no report to send yet", ix + 1))?;
+            let place = step.place.as_ref().ok_or(format!("Step {}: {NO_PLACE}", ix + 1))?;
+            let what = sends::Report { title: job.flow.clone(), text: text.clone() };
+            let sent = sends::deliver(place, &what).await;
+            run.note(sent.map_err(|e| format!("The report is saved, but step {} did not work: {e}", ix + 1))?);
+            ix += 1;
+            continue;
+        }
         let mut lost = None;
         if step.repeats() {
             run.note(format!("Step {}, from memory: {}", ix + 1, step.name));
@@ -93,7 +108,7 @@ pub async fn run(
         let last = span(steps, ix);
         let text = run.ask_model(ix, last, lost).await?;
         if run.reports_at(last) {
-            report = Some(agent::save_report(job, &text)?);
+            report = Some((agent::save_report(job, &text)?, text));
         } else if !text.trim().is_empty() {
             let text = found(&text);
             run.found.push(Found { key: format!("model {ix}"), text, table: None });
@@ -102,9 +117,9 @@ pub async fn run(
     }
     if report.is_none() && run.owes_report() {
         let text = run.ask_model(steps.len(), steps.len(), None).await?;
-        report = Some(agent::save_report(job, &text)?);
+        report = Some((agent::save_report(job, &text)?, text));
     }
-    Ok(report)
+    Ok(report.map(|(path, _)| path))
 }
 
 /// Reads the first page. The network may need a moment, above all when the computer has just woken up for a schedule.
@@ -144,7 +159,8 @@ fn span(steps: &[Step], ix: usize) -> usize {
 impl Run<'_> {
     /// Whether the model's answer for a stretch ending at `last` is a report.
     fn reports_at(&self, last: usize) -> bool {
-        self.steps[last].kind == Kind::Report || last + 1 == self.steps.len() && self.owes_report()
+        let mut after = self.steps[last + 1..].iter();
+        self.steps[last].kind == Kind::Report || after.all(|s| s.kind == Kind::Send) && self.owes_report()
     }
 
     /// Whether the flow reads something but has no step for the report.
@@ -558,6 +574,7 @@ mod tests {
             choose: None,
             take: None,
             done,
+            place: None,
         }
     }
 
