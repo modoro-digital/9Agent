@@ -244,3 +244,6 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Not tested: the refusal after such a change, which needs an answer to the question at the right moment.
 - 2026-12-25: Sixteenth review. The scheduler and outside agents share one lock, and a schedule is read again from its file
   just before its flow starts. Tested: a due flow ran once; one taken off while 9Flow was open did not start or come back.
+- 2026-12-25: Seventeenth review. What the person decides in the window counts only for the flow they saw or ran: if it was
+  changed since, "Always allow", approvals and schedules are not saved. By clicks: "Never ask" and "Schedule it" were saved,
+  and a schedule for a flow that was changed before the click was not. Not tested by clicks: "Always allow" in such a case.

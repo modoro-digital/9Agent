@@ -706,11 +706,31 @@ impl Browser {
     }
 
     /// Remembers the waiting step for its flow, for the rest of this run too.
+    /// Whether the flow is still the one the window shows. Hold `schedule::hold` until what was decided is saved.
+    fn as_shown(&mut self, path: &Path) -> Result<(), String> {
+        let stamp = |f: &Flow| (f.version(), f.changed);
+        let shown = self.shell.flows.iter().find(|(p, _)| p == path).and_then(|(_, f)| f.as_ref().ok()).map(stamp);
+        if flow::load(path).ok().as_ref().map(stamp) == shown {
+            return Ok(());
+        }
+        self.reload();
+        Err("the flow was changed meanwhile. Look at it again first".into())
+    }
+
     fn allow_always(&mut self, id: u64) -> Result<(), String> {
+        let whole = self.tab(id).and_then(|t| t.agent.as_ref()).and_then(|a| a.lane_of).unwrap_or(id);
+        let of_run = self.tab(whole).and_then(|t| t.agent.as_ref());
+        let of_run = of_run.map(|a| (a.version, Local::now() - a.started.elapsed()));
         let tab = self.tab(id).ok_or("the tab is closed")?;
         let step = tab.offer.take().ok_or("this button has no words to know it by")?;
         let agent = tab.agent.as_mut().ok_or("the agent has ended")?;
         let file = agent.flow_file.clone().ok_or("this flow is not saved")?;
+        let _still = schedule::hold();
+        // The yes is for the flow that runs, not for what an agent has made of it since.
+        let now = flow::load(&file)?;
+        if of_run.is_none_or(|(version, began)| now.version() != version || now.changed.is_some_and(|t| t > began)) {
+            return Err("the flow was changed while it ran".into());
+        }
         let mut approvals = approvals::load(Path::new(""), &file);
         approvals.allow.push(step);
         approvals::save(Path::new(""), &file, &approvals)?;
@@ -1487,7 +1507,10 @@ impl Browser {
             Cmd::Schedule(path, schedule) => {
                 let home = Path::new("");
                 let _still = schedule::hold();
-                let saved = schedule::save(home, &path, schedule).and_then(|()| schedule::load(home));
+                // Taking it off is always right.
+                let same = if schedule.is_some() { self.as_shown(&path) } else { Ok(()) };
+                let saved =
+                    same.and_then(|()| schedule::save(home, &path, schedule)).and_then(|()| schedule::load(home));
                 self.shell.notice = match saved {
                     Ok(all) => {
                         self.shell.schedules = all;
@@ -1513,7 +1536,8 @@ impl Browser {
                 self.shell.settings = settings;
             }
             Cmd::SaveApprovals(path, approvals) => {
-                let saved = approvals::save(Path::new(""), &path, &approvals);
+                let _still = schedule::hold();
+                let saved = self.as_shown(&path).and_then(|()| approvals::save(Path::new(""), &path, &approvals));
                 self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
             }
             Cmd::AllowAlways(id) => {
