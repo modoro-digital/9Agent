@@ -4,15 +4,23 @@
 //! Fast and wrong would be worse than slow, so after each action the page must look the way it did when the step was
 //! learned. An action with consequences is never done twice: if its result is unclear, the run stops.
 //!
+//! Which path a split takes and what runs in parallel is decided here too; `branch.rs` knows how they are written down.
+//!
 //! Left out on purpose: guessing. A label that is gone or fits two different elements goes to the model.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use chrono::{Local, TimeDelta};
+use tokio::sync::oneshot;
 use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::{self, Action, Job, Kit, Msg, Part, Provider, Target};
+use crate::branch;
 use crate::flow::{ANY, Kind, ScriptStep, Step, Take};
 use crate::sends;
 use crate::tab;
@@ -22,6 +30,8 @@ pub const NO_PLACE: &str = "choose where it sends the report first, under Send t
 const LOOKS: usize = 4;
 /// How long something that belongs on the page may take to appear on it before the model is asked.
 const APPEARS: Duration = Duration::from_secs(8);
+/// How much of an earlier report a condition is compared with.
+const BEFORE_MAX: usize = 4000;
 /// Waits before a first page that did not open is opened again.
 const OPENS_AGAIN: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
 
@@ -40,15 +50,55 @@ enum Lost {
     Stop(String),
 }
 
+impl From<Lost> for Failed {
+    fn from(lost: Lost) -> Self {
+        match lost {
+            Lost::Model { why, .. } => why.into(),
+            Lost::Stop(why) => Self { why, passable: false, named: false },
+        }
+    }
+}
+
+/// Why a step did not work.
+struct Failed {
+    why: String,
+    /// Whether the flow may go on, if the person said so for this step. Not after a no, or with a purchase left open.
+    passable: bool,
+    /// Whether the reason names the step already.
+    named: bool,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Self { why, passable: true, named: false }
+    }
+}
+
+/// What a flow of steps does, as far as a run needs to know it.
+#[derive(Clone)]
+pub struct Plan {
+    /// Without the first, which the tab has done by opening.
+    pub steps: Vec<Step>,
+    pub rules: String,
+    pub plain_report: bool,
+    /// The report of the run before, for conditions such as "cheaper than last time".
+    pub before: Option<PathBuf>,
+}
+
 struct Run<'a> {
     job: &'a Job,
+    plan: &'a Plan,
     steps: &'a [Step],
     model: &'a Model,
     proxy: &'a EventLoopProxy<AppEvent>,
     /// The page as it is now.
     page: String,
     found: Vec<Found>,
-    plain_report: bool,
+    /// Paths that were not taken, which the report must not speak of.
+    left_out: Vec<Range<usize>>,
+    /// Whether a step that reads was carried out, so that the person expects a report.
+    has_read: bool,
+    report: Option<(PathBuf, String)>,
 }
 
 /// What a step read, for the report.
@@ -64,62 +114,14 @@ struct Found {
 /// Runs every step after the first page has been opened. Returns the last report, if the flow has something to report.
 pub async fn run(
     job: &Job,
-    steps: &[Step],
-    plain_report: bool,
+    plan: &Plan,
     model: &Model,
     proxy: &EventLoopProxy<AppEvent>,
-) -> Result<Option<std::path::PathBuf>, String> {
-    let page = open(job, proxy).await?;
-    let mut run = Run { job, steps, model, proxy, page, found: vec![], plain_report };
-    let mut report = None;
-    let mut ix = 0;
-    while let Some(step) = steps.get(ix) {
-        if step.kind == Kind::Send {
-            if report.is_none() && run.owes_report() {
-                let text = run.ask_model(steps.len(), steps.len(), None).await?;
-                report = Some((agent::save_report(job, &text)?, text));
-            }
-            let (_, text) = report.as_ref().ok_or(format!("Step {}: there is no report to send yet", ix + 1))?;
-            let place = step.place.as_ref().ok_or(format!("Step {}: {NO_PLACE}", ix + 1))?;
-            let what = sends::Report { title: job.flow.clone(), text: text.clone() };
-            let sent = sends::deliver(place, &what).await;
-            run.note(sent.map_err(|e| format!("The report is saved, but step {} did not work: {e}", ix + 1))?);
-            ix += 1;
-            continue;
-        }
-        let mut lost = None;
-        if step.repeats() {
-            run.note(format!("Step {}, from memory: {}", ix + 1, step.name));
-            match run.repeat(ix, step).await {
-                Ok(()) => {
-                    ix += 1;
-                    continue;
-                }
-                Err(Lost::Stop(why)) => return Err(format!("Step {}: {why}", ix + 1)),
-                Err(Lost::Model { why, did }) => {
-                    if let Some(why) = unreachable(&run.page) {
-                        return Err(format!("Step {}: the page did not open. {why}", ix + 1));
-                    }
-                    run.note(format!("Step {} no longer fits the page ({why}). Asking the AI.", ix + 1));
-                    lost = Some((why, did));
-                }
-            }
-        }
-        let last = span(steps, ix);
-        let text = run.ask_model(ix, last, lost).await?;
-        if run.reports_at(last) {
-            report = Some((agent::save_report(job, &text)?, text));
-        } else if !text.trim().is_empty() {
-            let text = found(&text);
-            run.found.push(Found { key: format!("model {ix}"), text, table: None });
-        }
-        ix = last + 1;
-    }
-    if report.is_none() && run.owes_report() {
-        let text = run.ask_model(steps.len(), steps.len(), None).await?;
-        report = Some((agent::save_report(job, &text)?, text));
-    }
-    Ok(report.map(|(path, _)| path))
+) -> Result<Option<PathBuf>, String> {
+    let mut run = Run::open(job, plan, model, proxy).await?;
+    run.go(0..plan.steps.len()).await.map_err(|f| f.why)?;
+    run.write_owed().await?;
+    Ok(run.report.map(|(path, _)| path))
 }
 
 /// Reads the first page. The network may need a moment, above all when the computer has just woken up for a schedule.
@@ -148,25 +150,261 @@ fn unreachable(page: &str) -> Option<String> {
 }
 
 /// The last step of the stretch the model does in one go, starting at `ix`: every session costs tokens to begin.
-fn span(steps: &[Step], ix: usize) -> usize {
+/// A step the person looks at first, or that may fail, stands alone.
+fn span(steps: &[Step], ix: usize, end: usize) -> usize {
     let mut last = ix;
-    while steps[last].kind != Kind::Report && steps.get(last + 1).is_some_and(|s| !s.repeats()) {
+    while steps[last].kind != Kind::Report
+        && !steps[last].may_fail
+        && steps[..end].get(last + 1).is_some_and(|s| !s.repeats() && !s.ask_first && !s.may_fail)
+    {
         last += 1;
     }
     last
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    async fn open(
+        job: &'a Job,
+        plan: &'a Plan,
+        model: &'a Model,
+        proxy: &'a EventLoopProxy<AppEvent>,
+    ) -> Result<Self, String> {
+        let page = open(job, proxy).await?;
+        Ok(Self {
+            job,
+            plan,
+            steps: &plan.steps,
+            model,
+            proxy,
+            page,
+            found: vec![],
+            left_out: vec![],
+            has_read: false,
+            report: None,
+        })
+    }
+
+    /// Runs the steps in this range, which holds whole parts only.
+    // Boxed, because a path of a split may hold another split.
+    fn go(&mut self, range: Range<usize>) -> Pin<Box<dyn Future<Output = Result<(), Failed>> + Send + '_>> {
+        Box::pin(async move {
+            let mut ix = range.start;
+            while ix < range.end {
+                let step = &self.steps[ix];
+                let failed = match self.next(ix, range.end).await {
+                    Ok(next) => {
+                        ix = next;
+                        continue;
+                    }
+                    Err(failed) => failed,
+                };
+                if !(step.may_fail && failed.passable) {
+                    let why = if failed.named { failed.why } else { format!("Step {}: {}", ix + 1, failed.why) };
+                    return Err(Failed { why, named: true, ..failed });
+                }
+                self.note(format!("Step {} did not work, and the flow goes on: {}", ix + 1, failed.why));
+                let text = format!("## {}\n\nThis step did not work: {}\n", step.name, cell(&failed.why));
+                let key = format!("failed {ix}");
+                self.found.push(Found { key, text: found(&text), table: Some(text) });
+                self.has_read |= step.kind == Kind::Read;
+                self.page = agent::act(self.job, Action::Read { offset: 0 }, self.proxy).await?;
+                ix = branch::last_of(self.steps, ix) + 1;
+            }
+            Ok(())
+        })
+    }
+
+    /// Does the step at `ix`, or a stretch from there on, and says where to go on.
+    async fn next(&mut self, ix: usize, end: usize) -> Result<usize, Failed> {
+        let step = &self.steps[ix];
+        if step.ask_first {
+            let ask =
+                format!("Next in this flow: {}. {} Press Continue to let it go on, or Stop.", step.name, step.prompt);
+            self.page = agent::act(self.job, Action::Ask(ask), self.proxy).await.map_err(Lost::Stop)?;
+        }
+        match step.kind {
+            Kind::Path | Kind::End => return Ok(ix + 1),
+            Kind::Split => {
+                let path = self.choose(ix).await?;
+                self.note(format!("Step {}, {}: goes on with \"{}\"", ix + 1, step.name, self.steps[path.start].name));
+                self.go(path.start + 1..path.end).await?;
+                return Ok(branch::last_of(self.steps, ix) + 1);
+            }
+            Kind::Parallel => {
+                self.all_at_once(ix).await?;
+                return Ok(branch::last_of(self.steps, ix) + 1);
+            }
+            Kind::Wait => {
+                let minutes = step.minutes.unwrap_or_default();
+                self.note(format!("Step {}: waits {minutes} minutes", ix + 1));
+                // By the clock on the wall, because the other one stands still while the computer sleeps.
+                let until = Local::now() + TimeDelta::minutes(minutes.into());
+                while let Ok(left) = (until - Local::now()).to_std() {
+                    tokio::time::sleep(left.min(Duration::from_secs(5))).await;
+                }
+                self.page = agent::act(self.job, Action::Read { offset: 0 }, self.proxy).await?;
+                return Ok(ix + 1);
+            }
+            Kind::Send => {
+                self.write_owed().await?;
+                let (_, text) = self.report.as_ref().ok_or("there is no report to send yet".to_owned())?;
+                let place = step.place.as_ref().ok_or(NO_PLACE.to_owned())?;
+                let what = sends::Report { title: self.job.flow.clone(), text: text.clone() };
+                let sent = sends::deliver(place, &what).await;
+                self.note(sent.map_err(|e| format!("the report is saved, but this did not work: {e}"))?);
+                return Ok(ix + 1);
+            }
+            _ => {}
+        }
+        let mut lost = None;
+        if step.repeats() {
+            self.note(format!("Step {}, from memory: {}", ix + 1, step.name));
+            match self.repeat(ix, step).await {
+                Ok(()) => {
+                    self.has_read |= step.kind == Kind::Read;
+                    return Ok(ix + 1);
+                }
+                // An address is what the person chose. A model could only open something else.
+                Err(Lost::Model { why, .. }) if step.kind == Kind::Open && step.url.is_some() => return Err(why.into()),
+                Err(Lost::Model { why, did }) => {
+                    if let Some(why) = unreachable(&self.page) {
+                        return Err(format!("the page did not open. {why}").into());
+                    }
+                    self.note(format!("Step {} no longer fits the page ({why}). Asking the AI.", ix + 1));
+                    lost = Some((why, did));
+                }
+                Err(stop) => return Err(stop.into()),
+            }
+        }
+        let last = span(self.steps, ix, end);
+        let text = self.ask_model(ix, last, lost).await?;
+        self.has_read |= self.steps[ix..=last].iter().any(|s| s.kind == Kind::Read);
+        if self.reports_at(last) {
+            self.report = Some((agent::save_report(self.job, &text)?, text));
+        } else if !text.trim().is_empty() {
+            let text = found(&text);
+            self.found.push(Found { key: format!("model {ix}"), text, table: None });
+        }
+        Ok(last + 1)
+    }
+
+    /// Writes the report of a flow that has read something and has no step for the report, or did not come to it.
+    async fn write_owed(&mut self) -> Result<(), String> {
+        if self.report.is_none() && self.has_read {
+            let text = self.ask_model(self.steps.len(), self.steps.len(), None).await?;
+            self.report = Some((agent::save_report(self.job, &text)?, text));
+        }
+        Ok(())
+    }
+
+    /// The path of the split at `ix` that fits today.
+    async fn choose(&mut self, ix: usize) -> Result<Range<usize>, Failed> {
+        self.page = agent::act(self.job, Action::Read { offset: 0 }, self.proxy).await?;
+        let mut paths = branch::paths(self.steps, ix);
+        let last = paths.len() - 1;
+        if branch::needs_no_model(self.steps, ix) {
+            let page = self.page.to_lowercase();
+            let shown = |p: &Range<usize>| {
+                self.steps[p.start].shows.as_ref().is_some_and(|words| page.contains(&words.trim().to_lowercase()))
+            };
+            let at = paths[..last].iter().position(shown).unwrap_or(last);
+            let path = paths.remove(at);
+            self.left_out.extend(paths);
+            return Ok(path);
+        }
+        let step = &self.steps[ix];
+        let mut task = String::new();
+        if let Some(text) = self.plan.before.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
+            let text: String = text.chars().take(BEFORE_MAX).collect();
+            task +=
+                &format!("<page>\nThe report of the run before this one:\n{}\n</page>\n", text.replace('<', "&lt;"));
+        }
+        task += "Found so far:\n";
+        task.extend(self.found.iter().map(|f| format!("{}\n", f.text)));
+        task += &format!("\nThe page now:\n{}\n\nTo decide: {}: {}\n", self.page, step.name, step.wording());
+        for (n, path) in paths.iter().map(|p| &self.steps[p.start]).enumerate() {
+            let when = if n == last { "nothing else fits".into() } else { path.wording() };
+            let shows = path.shows.as_ref().map(|s| format!(" The page shows \"{s}\".")).unwrap_or_default();
+            task += &format!("{}. {}: {when}{shows}\n", n + 1, path.name);
+        }
+        let answer = agent::ask(&Job { kit: Kit::Choose, ..self.job.clone() }, &task, self.model, self.proxy).await?;
+        let number: String =
+            answer.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+        let at = number.parse::<usize>().ok().filter(|n| (1..=last + 1).contains(n));
+        let path = paths.remove(at.ok_or(format!("the AI did not choose a path: {answer}"))? - 1);
+        self.left_out.extend(paths);
+        Ok(path)
+    }
+
+    /// Runs the paths of the parallel part at `ix`, each in a tab of its own, and takes over what they found.
+    async fn all_at_once(&mut self, ix: usize) -> Result<(), Failed> {
+        self.note(format!("Step {}, several tabs: {}", ix + 1, self.steps[ix].name));
+        let here = self.page.lines().find_map(|l| l.strip_prefix("URL: ")).unwrap_or_default().to_owned();
+        let this = &*self;
+        let lanes = branch::paths(self.steps, ix).into_iter().map(|path| {
+            let url = this.steps[path.start].url.clone().unwrap_or_else(|| here.clone());
+            async move {
+                let result = this.lane(&url, path.clone()).await;
+                let name = &this.steps[path.start].name;
+                result.map_err(|f| Failed { why: format!("In \"{name}\": {}", f.why), named: true, ..f })
+            }
+        });
+        // All of them finish, so that nothing is cut off midway because of another tab.
+        let all = futures_util::future::join_all(lanes).await;
+        let mut problem: Option<Failed> = None;
+        for lane in all {
+            match lane {
+                Ok((found, has_read)) => {
+                    self.found.extend(found);
+                    self.has_read |= has_read;
+                }
+                Err(next) => {
+                    problem = Some(match problem {
+                        Some(p) => Failed {
+                            why: format!("{} {}", p.why, next.why),
+                            passable: p.passable && next.passable,
+                            named: true,
+                        },
+                        None => next,
+                    });
+                }
+            }
+        }
+        problem.map_or(Ok(()), Err)
+    }
+
+    async fn lane(&self, url: &str, path: Range<usize>) -> Result<(Vec<Found>, bool), Failed> {
+        let name = self.steps[path.start].name.clone();
+        let url = crate::web_url(url)?;
+        let (reply, answer) = oneshot::channel();
+        let msg = Msg::Lane { name: name.clone(), url, reply };
+        let sent = self.proxy.send_event(AppEvent::Agent(self.job.tab, self.job.run, msg));
+        sent.map_err(|_| "The window closed".to_owned())?;
+        let (tab, run) = answer.await.map_err(|_| "The tab closed".to_owned())??;
+        let job = Job { tab, run, name: name.clone(), parts: Default::default(), ..self.job.clone() };
+        let work = async {
+            let mut run = Run::open(&job, self.plan, self.model, self.proxy).await?;
+            run.go(path.start + 1..path.end).await?;
+            Ok::<_, Failed>((run.found, run.has_read))
+        };
+        let result = work.await;
+        let end = result.as_ref().map(|_| agent::End::Nothing).map_err(|f| f.why.clone());
+        let _ = self.proxy.send_event(AppEvent::Agent(tab, run, Msg::Finished(end)));
+        let (mut found, has_read) = result?;
+        for f in &mut found {
+            f.key = format!("{name} {}", f.key);
+            f.text = format!("From \"{name}\":\n{}", f.text);
+            f.table = f.table.take().map(|t| t.replacen("## ", &format!("## {name}: "), 1));
+        }
+        Ok((found, has_read))
+    }
+
     /// Whether the model's answer for a stretch ending at `last` is a report.
     fn reports_at(&self, last: usize) -> bool {
         let mut after = self.steps[last + 1..].iter();
-        self.steps[last].kind == Kind::Report || after.all(|s| s.kind == Kind::Send) && self.owes_report()
-    }
-
-    /// Whether the flow reads something but has no step for the report.
-    fn owes_report(&self) -> bool {
         let has = |kind| self.steps.iter().any(|s| s.kind == kind);
-        has(Kind::Read) && !has(Kind::Report)
+        let owes = || self.report.is_none() && has(Kind::Read) && !has(Kind::Report);
+        self.steps[last].kind == Kind::Report || after.all(|s| s.kind == Kind::Send) && owes()
     }
 
     fn note(&self, line: String) {
@@ -179,6 +417,13 @@ impl Run<'_> {
             let asked = agent::act(self.job, Action::Ask(step.prompt.clone()), self.proxy).await;
             self.page = asked.map_err(Lost::Stop)?;
             return Ok(());
+        }
+        if let (Kind::Open, Some(url)) = (step.kind, &step.url) {
+            let url = crate::web_url(url).map_err(Lost::Stop)?;
+            let opened = agent::act(self.job, Action::Navigate(url), self.proxy).await;
+            self.page = opened.map_err(|why| Lost::Model { why, did: vec![] })?;
+            // No model can help with a site that does not answer.
+            return unreachable(&self.page).map_or(Ok(()), |why| Err(Lost::Model { why, did: vec![] }));
         }
         let reads = step.kind == Kind::Read;
         let one_page = step.done.iter().all(|a| matches!(a.tool.as_str(), "read_page" | "scroll"));
@@ -361,15 +606,20 @@ impl Run<'_> {
                 self.keep_page();
             }
             let tables: Option<Vec<_>> = self.found.iter().map(|f| f.table.as_deref()).collect();
-            if let Some(tables) = tables.filter(|t| only_writes && self.plain_report && !t.is_empty()) {
+            if let Some(tables) = tables.filter(|t| only_writes && self.plan.plain_report && !t.is_empty()) {
                 return Ok(format!("# {}\n\n{}", self.job.flow, tables.join("\n\n")));
             }
             task += "Read so far:\n";
             task.extend(self.found.iter().map(|f| format!("{}\n", f.text)));
         }
         task += "\nThe whole flow, for context:\n";
-        for (n, step) in self.steps.iter().enumerate() {
-            task += &format!("{}. {}: {}\n", n + 1, step.name, step.wording());
+        let runs = |n: &usize| !self.left_out.iter().any(|p| p.contains(n));
+        for (n, step) in self.steps.iter().enumerate().filter(|(n, s)| s.kind != Kind::End && runs(n)) {
+            let part = if branch::marks(step.kind) { format!(" ({:?})", step.kind) } else { String::new() };
+            task += &format!("{}.{part} {}: {}\n", n + 1, step.name, step.wording());
+        }
+        if !self.plan.rules.is_empty() {
+            task += &format!("\nRules of the person for every step: {}\n", self.plan.rules);
         }
         if only_writes {
             task += "\nWrite the report";
@@ -569,18 +819,7 @@ mod tests {
     use super::*;
 
     fn step(kind: Kind, decide: Option<bool>, done: Vec<ScriptStep>) -> Step {
-        Step {
-            kind,
-            name: "s".into(),
-            prompt: "p".into(),
-            notes: String::new(),
-            url: None,
-            decide,
-            choose: None,
-            take: None,
-            done,
-            place: None,
-        }
+        Step { prompt: "p".into(), decide, done, ..Step::new(kind, "s") }
     }
 
     fn click(lands: &str) -> ScriptStep {
@@ -604,7 +843,10 @@ mod tests {
         let read = || step(Kind::Read, Some(false), vec![]);
         let report = || step(Kind::Report, None, vec![]);
         let steps = [decide(), decide(), report(), decide(), read(), report()];
-        assert_eq!((span(&steps, 0), span(&steps, 3), span(&steps, 5)), (2, 3, 5));
+        assert_eq!((span(&steps, 0, 6), span(&steps, 3, 6), span(&steps, 5, 6)), (2, 3, 5));
+        assert_eq!(span(&steps, 0, 1), 0, "not past the end of its path");
+        let looked_at = Step { ask_first: true, ..decide() };
+        assert_eq!(span(&[decide(), looked_at], 0, 2), 0, "the person looks before that one");
     }
 
     #[test]

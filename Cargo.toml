@@ -29,6 +29,8 @@ egui_glow = { version = "0.34.3", features = ["winit"] }
 # Official Claude SDK. Async only, so agents run on a small Tokio runtime.
 anthropic = "0.5"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+# Waits for several agents of one flow. Already part of the build through Servo.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Sends reports to webhooks and Composio. The version the Claude SDK already brings.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Official MCP SDK: other agents drive the browser through it.

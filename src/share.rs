@@ -55,9 +55,11 @@ fn each_text(flow: &mut Flow, change: &mut impl FnMut(&mut String, At)) {
         change(&mut step.name, At::Words);
         change(&mut step.prompt, At::Words);
         change(&mut step.notes, At::Words);
+        step.shows.iter_mut().for_each(|t| change(t, At::Words));
         step.url.iter_mut().for_each(|u| change(u, At::Address));
         step.done.iter_mut().for_each(|d| in_script(d, change));
     }
+    change(&mut flow.rules, At::Words);
     for agent in &mut flow.agents {
         change(&mut agent.start, At::Address);
         agent.steps.iter_mut().for_each(|s| change(s, At::Words));

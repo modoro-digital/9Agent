@@ -32,6 +32,7 @@ use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
 use crate::approvals;
 #[cfg(target_os = "macos")]
 use crate::background::Background;
+use crate::branch;
 use crate::composio;
 use crate::flow::{self, Flow};
 use crate::guard;
@@ -311,9 +312,14 @@ impl ApplicationHandler<AppEvent> for App {
                         });
                         b.reload();
                     }
+                    Msg::Lane { name, url, reply } => drop(reply.send(b.open_lane(id, name, url))),
                     Msg::Used(used) => {
-                        if let Some(agent) = &mut tab.agent {
-                            agent.used += used;
+                        // What a flow costs is written down with the tab that began it.
+                        let whole = tab.agent.as_ref().and_then(|a| a.lane_of);
+                        for id in [Some(id), whole].into_iter().flatten() {
+                            if let Some(agent) = b.tab(id).and_then(|t| t.agent.as_mut()) {
+                                agent.used += used;
+                            }
                         }
                     }
                     Msg::Note(line) => tab.log(line),
@@ -345,6 +351,7 @@ impl ApplicationHandler<AppEvent> for App {
             tab.tick(&self.proxy);
         }
         b.watch_lesson();
+        b.end_lanes();
         b.run_due(&self.runtime, &self.proxy);
         b.keep_going();
         let now = Instant::now();
@@ -632,7 +639,8 @@ impl Browser {
             State::Failed(e) => (format!("Failed: {e}"), Some(e.clone()), None),
             _ => ("Done".into(), None, None),
         };
-        let run = agent.flow_file.clone().map(|flow| history::Run {
+        let lane = agent.lane_of.is_some();
+        let run = agent.flow_file.clone().filter(|_| !lane).map(|flow| history::Run {
             flow: std::path::absolute(&flow).unwrap_or(flow),
             agent: agent.name.clone(),
             by: agent.by.clone(),
@@ -647,12 +655,57 @@ impl Browser {
         });
         tab.log(line);
         tab.log(cost);
+        let worked = matches!(state, State::Done(_));
         tab.stop(state);
+        if worked && !lane {
+            // What they found is in the report. Those of a flow that failed stay, to be looked at.
+            let of_it = |t: &&Tab| t.agent.as_ref().is_some_and(|a| a.lane_of == Some(id));
+            let lanes: Vec<_> = self.tabs.iter().filter(of_it).map(|t| t.id).collect();
+            for lane in lanes {
+                self.close(lane);
+                self.select(id);
+            }
+        }
         if run.as_ref().is_some_and(|r| r.by == SCHEDULE && r.error.is_some()) {
             self.show_problem(id);
         }
         if let Some(run) = run {
             self.write_down(run);
+        }
+    }
+
+    /// A tab for one path of a parallel part of the flow in tab `whole`, with the same limits.
+    fn open_lane(&mut self, whole: u64, name: String, url: Url) -> Result<(u64, u64), String> {
+        if self.tabs.len() >= TABS_MAX {
+            return Err(format!("{TABS_MAX} tabs are open already. Close some first."));
+        }
+        let agent = self.tab(whole).and_then(|t| t.agent.as_ref()).ok_or("the flow has ended")?;
+        let mut info = AgentInfo::new(name, 0, agent.limits.clone());
+        (info.flow_file, info.flow_name) = (agent.flow_file.clone(), agent.flow_name.clone());
+        (info.by, info.task, info.lane_of) = (agent.by.clone(), agent.task.clone(), Some(whole));
+        let motion = self.tab(whole).map(|t| t.motion).unwrap_or_default();
+        let (front, grid) = (self.shell.active, self.shell.grid);
+        info.run = self.new_run();
+        let run = info.run;
+        let id = self.open_agent_tab(info.name.clone(), url, info.limits.clone());
+        if let Some(tab) = self.tab(id) {
+            (tab.agent, tab.motion, tab.recorded) = (Some(info), motion, Some(vec![]));
+        }
+        // All of them can be seen at work, unless the person is looking at something else.
+        self.select(front);
+        self.shell.grid = grid || front == whole;
+        Ok((id, run))
+    }
+
+    /// Stops the tabs of a parallel part whose flow has ended.
+    fn end_lanes(&mut self) {
+        let works = |t: &Tab| t.agent.as_ref().is_some_and(|a| !a.state.is_over());
+        let live: Vec<_> = self.tabs.iter().filter(|t| works(t)).map(|t| t.id).collect();
+        for tab in &mut self.tabs {
+            let whole = tab.agent.as_ref().filter(|a| !a.state.is_over()).and_then(|a| a.lane_of);
+            if whole.is_some_and(|w| !live.contains(&w)) {
+                tab.stop(State::Stopped);
+            }
         }
     }
 
@@ -828,7 +881,11 @@ impl Browser {
     fn run_state(&self, tabs: Option<Vec<u64>>) -> Vec<Value> {
         let state = |t: &Tab| {
             let agent = t.agent.as_ref().filter(|a| a.task.is_some())?;
-            let (state, needs) = match &agent.state {
+            // One of its tabs may be the one that waits.
+            let lanes = self.tabs.iter().filter(|l| l.waits_for_person()).filter_map(|l| l.agent.as_ref());
+            let lane = lanes.filter(|l| l.lane_of == Some(t.id)).map(|l| &l.state).next();
+            let now = lane.filter(|_| matches!(agent.state, State::Working)).unwrap_or(&agent.state);
+            let (state, needs) = match now {
                 State::Working => ("running", None),
                 State::NeedsPerson(what) | State::Approval(what) => ("waiting for the person", Some(what)),
                 State::Done(_) => ("done", None),
@@ -996,7 +1053,9 @@ impl Browser {
             flow.agents.iter().any(|a| a.script.is_empty())
         } else {
             // Reading ends in a report, which only a model can write.
-            steps.iter().any(|s| !s.repeats() || s.kind == flow::Kind::Read)
+            let split =
+                |(ix, s): (usize, &flow::Step)| s.kind == flow::Kind::Split && !branch::needs_no_model(&steps, ix);
+            steps.iter().any(|s| !s.repeats() || s.kind == flow::Kind::Read) || steps.iter().enumerate().any(split)
         };
         if let Some(step) = steps.iter().find(|s| s.kind == flow::Kind::Send && s.place.is_none()) {
             return Err(format!("\"{}\": {}.", step.name, replay::NO_PLACE));
@@ -1013,6 +1072,10 @@ impl Browser {
         };
         let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Flow window."))?;
         let many = flow.agents.len() > 1;
+        let file = flow.path.as_ref().and_then(|p| std::path::absolute(p).ok());
+        let before =
+            self.shell.runs.iter().rev().filter(|r| Some(&r.flow) == file.as_ref()).find_map(|r| r.report.clone());
+        let plan = replay::Plan { steps, rules: flow.rules.clone(), plain_report: flow.plain_report, before };
         let mut tabs = vec![];
         let starts: Result<Vec<_>, _> = flow.agents.iter().map(|a| crate::web_url(&a.start)).collect();
         for ((spec, url), brain) in flow.agents.into_iter().zip(starts?).zip(brains) {
@@ -1030,9 +1093,7 @@ impl Browser {
             let job = Job { tab: id, run, flow: flow_name, name: spec.name, kit, attended, checked, first: 0, parts };
             let task = match brain {
                 Some(brain) => runtime.spawn(agent::run(job, brain, proxy.clone())),
-                None => {
-                    runtime.spawn(agent::run_steps(job, steps.clone(), flow.plain_report, model.clone(), proxy.clone()))
-                }
+                None => runtime.spawn(agent::run_steps(job, plan.clone(), model.clone(), proxy.clone())),
             };
             if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
                 agent.run = run;
@@ -1044,7 +1105,7 @@ impl Browser {
             }
             if let Some(tab) = self.tab(id) {
                 tab.motion = flow.motion;
-                tab.recorded = (!steps.is_empty()).then(Vec::new);
+                tab.recorded = (!plan.steps.is_empty()).then(Vec::new);
             }
         }
         self.shell.grid = many;
@@ -1275,7 +1336,8 @@ impl Browser {
                 }
             }
             Cmd::Stop(id) => {
-                if let Some(tab) = self.tab(id) {
+                let whole = self.tab(id).and_then(|t| t.agent.as_ref()).and_then(|a| a.lane_of);
+                if let Some(tab) = self.tab(whole.unwrap_or(id)) {
                     tab.log("Stopped by you".into());
                     tab.stop(State::Stopped);
                 }

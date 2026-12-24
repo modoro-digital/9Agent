@@ -5,7 +5,7 @@
   const clean = (s, n) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
   const secret = (e) => e.type === "password" || /cc-|one-time-code/.test(e.autocomplete || "");
   // What a field holds is never shown: it may be a password the browser or the person filled in.
-  const label = (e) => clean(e.getAttribute("aria-label") || e.innerText ||
+  const label = (e) => clean(e.getAttribute("aria-label") || lists.uncut(e, e.innerText) ||
     (/^(submit|button|reset)$/.test(e.type) && e.value) || (e.labels && e.labels[0] && e.labels[0].innerText) ||
     e.placeholder || e.title || e.name || (e.querySelector("img") || {}).alt, 90);
   // A button with only an icon is described by the text around it.

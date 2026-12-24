@@ -107,6 +107,8 @@ pub struct AgentInfo {
     /// See `Flow::version`.
     pub version: u64,
     pub used: Usage,
+    /// The tab whose flow opened this one for a path of a parallel part.
+    pub lane_of: Option<u64>,
     /// How long it took and what it cost, once it is over.
     pub cost: Option<String>,
     /// A step with consequences that was carried out, but whose result the page never showed.
@@ -128,6 +130,7 @@ impl AgentInfo {
             flow_name: String::new(),
             version: 0,
             used: Usage::default(),
+            lane_of: None,
             cost: None,
             unsure: None,
         }
@@ -356,7 +359,8 @@ impl Tab {
     pub fn stop(&mut self, state: State) {
         self.job = None;
         if let Some(agent) = &mut self.agent {
-            if let Some(task) = &agent.task {
+            // The work of a whole flow does not end with one of its tabs.
+            if let Some(task) = agent.task.as_ref().filter(|_| agent.lane_of.is_none()) {
                 task.abort();
             }
             agent.state = state;
@@ -647,7 +651,8 @@ impl Tab {
         self.script_no += 1;
         let first = self.next_ref;
         // Only where it is needed, since it goes into the page with every request.
-        let lists = if self.recorded.is_some() { LISTS_JS } else { "const lists = { ranks: () => [] };" };
+        let lists =
+            if self.recorded.is_some() { LISTS_JS } else { "const lists = { ranks: () => [], uncut: (_, s) => s };" };
         let script = PAGE_JS.replace("//LISTS", lists);
         let (tab, no, proxy) = (self.id, self.script_no, proxy.clone());
         self.webview.evaluate_javascript(format!("({script})('{op}',{id},{offset},{first})"), move |result| {

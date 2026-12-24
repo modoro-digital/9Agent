@@ -87,7 +87,12 @@ const lists = (() => {
     return all[ix] && reach(all[ix], link);
   };
 
-  const text = (e) => own(e) || squeeze(e.innerText);
+  // Shops cut long names off with "..." and keep the whole one in the title.
+  const uncut = (e, s) => {
+    const start = /^(.+?)\s*(\.\.\.|…)$/.exec(squeeze(s));
+    return start && squeeze(e.title).startsWith(start[1]) ? squeeze(e.title) : s;
+  };
+  const text = (e) => uncut(e, own(e) || squeeze(e.innerText));
   const whole = (item, path) => {
     const link = path.endsWith("@href");
     const e = reach(item, link ? path.slice(0, -5) : path);
@@ -141,7 +146,8 @@ const lists = (() => {
       if (!found) continue;
       found.all.forEach((i) => seen.add(i));
       if (found.all.length < rows.length) continue;
-      const texts = found.all.map((i) => squeeze(i.innerText) + " " + [i, ...i.querySelectorAll("[href]")].map((a) => a.href || "").join(" "));
+      const texts = found.all.map((i) => [squeeze(i.innerText),
+        ...[i, ...i.querySelectorAll("[href],[title]")].flatMap((a) => [a.href || "", squeeze(a.title)])].join(" "));
       const total = texts.join("").length;
       if (total >= size) continue;
       let from = 0;
@@ -155,5 +161,5 @@ const lists = (() => {
     }
     return best;
   };
-  return { ranks, pick, take, learn };
+  return { ranks, pick, take, learn, uncut };
 })();

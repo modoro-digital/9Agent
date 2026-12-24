@@ -22,6 +22,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::{self, Action, ToolCall};
+use crate::branch;
 use crate::door::LetIn;
 use crate::flow::{self, Flow, Kind, Take};
 use crate::limits::{self, Access};
@@ -236,10 +237,10 @@ impl Server {
     async fn edit_flow(&self, name: &str) -> Result<String, String> {
         self.may_change()?;
         let flow = find(name)?;
-        if flow.steps.is_empty() || !flow.inputs.is_empty() {
-            return Err(
-                "Only flows made of steps and without inputs can be shown again. Use show_flow and write_flow.".into(),
-            );
+        if flow.steps.is_empty() || !flow.inputs.is_empty() || branch::any(&flow.steps) {
+            return Err("Only flows made of steps, without inputs, split or parallel parts can be shown again. Use \
+                 show_flow and write_flow."
+                .into());
         }
         let start = crate::web_url(&flow.agents[0].start)?;
         let page = self.open_tab(start).await?;
@@ -258,7 +259,7 @@ impl Server {
         let take: Option<Take> = serde_json::from_str(&learned).ok().flatten();
         let take = take.filter(|t| !t.list.is_empty()).ok_or(
             "No rule gives exactly these rows. Copy the values letter by letter as the page shows them, all rows from \
-             the first one on, or leave a field out.",
+             the first one on, or leave a field out. What the step had learned before is unchanged.",
         )?;
         let now = act(&self.proxy, tab, Action::Take(take.clone())).await?;
         self.lesson(tab, Lesson::Take(take)).await?;
@@ -365,7 +366,9 @@ impl Server {
         let words = next.words();
         schedule::save(home, &path, Some(next))?;
         send(&self.proxy, AppEvent::FlowsChanged)?;
-        Ok(format!("\"{name}\" runs {words}, while this computer is awake. The person sees and can stop it in 9Flow."))
+        Ok(format!(
+            "\"{name}\" runs by itself: {words}, in this computer's time and while it is awake. The person sees and can stop it in 9Flow."
+        ))
     }
 
     fn check(&self, url: &url::Url) -> Result<(), String> {

@@ -1,9 +1,7 @@
 //! Flow files: what the person wants done, in their own words. Either a list of `[[step]]`, as saved from a chat,
 //! or one `[[agent]]` per tab.
 //!
-//! When a flow runs by itself is in `schedule.rs`.
-//!
-//! Left out on purpose, for now: steps that split or run in parallel.
+//! When a flow runs by itself is in `schedule.rs`, and steps that split or run in parallel in `branch.rs`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +18,8 @@ use crate::sends::Place;
 const MAKERS: &str = "makers.toml";
 const MAKER: &str = "made by";
 const CHANGED: &str = "changed";
+/// Anything longer is a second flow with its own schedule: a wait does not outlast 9Flow.
+pub const WAIT_MAX: u32 = 24 * 60;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +28,9 @@ pub struct Flow {
     /// What differs from person to person: `{City}` in the steps stands for the answer. See `share.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
+    /// What the AI must keep to in every step.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
     #[serde(default)]
     pub motion: Motion,
     #[serde(default)]
@@ -72,6 +75,13 @@ impl Flow {
             for text in [&s.prompt, &s.notes, s.url.as_ref().unwrap_or(&s.name)] {
                 add(text);
             }
+            // Only where they are used, so that tests from before they existed still count.
+            if s.shows.is_some() || s.minutes.is_some() || s.ask_first || s.may_fail {
+                add(&format!("{:?}", (&s.shows, s.minutes, s.ask_first, s.may_fail)));
+            }
+        }
+        if !self.rules.is_empty() {
+            add(&self.rules);
         }
         for a in self.agents.iter().filter(|_| self.steps.is_empty()) {
             add(&a.start);
@@ -90,6 +100,13 @@ pub enum Kind {
     Fill,
     Ask,
     Report,
+    Wait,
+    /// Takes one of its paths. This and the next three are explained in `branch.rs`.
+    Split,
+    /// Does all its paths at once, each in its own tab.
+    Parallel,
+    Path,
+    End,
     /// Passes the report on, to a place that is kept in `sends.toml`.
     Send,
 }
@@ -99,15 +116,29 @@ pub enum Kind {
 pub struct Step {
     #[serde(rename = "do")]
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     /// The intent, in the person's words.
+    #[serde(default)]
     pub prompt: String,
     /// Corrections, exceptions and mistakes to avoid.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
-    /// Where an `open` step goes.
+    /// Where an `open` step goes, or a path of a parallel part begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// How long a `wait` step waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    /// Takes this path of a split when the page shows these words, without asking a model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shows: Option<String>,
+    /// The person looks before it begins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_first: bool,
+    /// If it does not work, the flow goes on and the report says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_fail: bool,
     /// Whether what to do depends on what the page shows that day, so that a model must look at it every time.
     /// Not said means that nobody knows yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,11 +158,32 @@ pub struct Step {
 }
 
 impl Step {
+    pub fn new(kind: Kind, name: &str) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            prompt: String::new(),
+            notes: String::new(),
+            url: None,
+            minutes: None,
+            shows: None,
+            ask_first: false,
+            may_fail: false,
+            decide: None,
+            choose: None,
+            take: None,
+            done: vec![],
+            place: None,
+        }
+    }
+
     /// Whether it can be done from memory, without a model.
     pub fn repeats(&self) -> bool {
         match self.kind {
             Kind::Report => false,
-            Kind::Ask | Kind::Send => true,
+            Kind::Ask | Kind::Send | Kind::Wait => true,
+            Kind::Split | Kind::Parallel | Kind::Path | Kind::End => true,
+            Kind::Open if self.url.is_some() => true,
             Kind::Read => self.decide == Some(false),
             Kind::Open | Kind::Do | Kind::Fill if self.done.is_empty() => false,
             Kind::Open | Kind::Do | Kind::Fill => self.decide == Some(false) || self.chooses(),
@@ -283,6 +335,16 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         }
         (true, Some(_)) => return Err("the first step must be do = \"open\", with a url".into()),
         (false, None) => {}
+    }
+    crate::branch::check(&flow.steps)?;
+    for (ix, step) in flow.steps.iter().enumerate() {
+        let wrong = |what: String| Err(format!("step {} \"{}\": {what}", ix + 1, step.name));
+        if let Some(Err(e)) = step.url.as_deref().map(crate::web_url) {
+            return wrong(e);
+        }
+        if step.kind == Kind::Wait && !step.minutes.is_some_and(|m| (1..=WAIT_MAX).contains(&m)) {
+            return wrong(format!("say how long, from 1 to {WAIT_MAX} minutes"));
+        }
     }
     flow.motion.check()?;
     crate::share::check_inputs(&flow)?;

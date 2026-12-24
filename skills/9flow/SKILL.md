@@ -58,12 +58,19 @@ it out, once and without detours. Everything you do in a step is repeated later.
 9flow learn_fields 2 '[{"name": "Green cup", "price": "$10"}, {"name": "Red mug", "price": "$13"}, {"name": "Blue mug", "price": "$17"}]'
 ```
 
+- The inputs of `begin_step` are the tab, the step's number, its kind, a short name, a prompt and how it repeats. Numbers
+  start at 1 with the first step after opening the page, which `open_tab` did already.
+- Kinds: `open` goes to another address, `do` clicks or types, `read` collects values, `fill` fills in a form, `ask` stops
+  for the person's answer, `report` has a model write the report.
+- If the page you need has an address of its own, start there instead of clicking towards it.
 - A step is one outcome the person would name, not one click. Write its prompt so that it makes sense on another day.
 - The last input says how the step is found again: `same` if the same buttons are right every day or it only reads;
-  `first`, `last`, `lowest` or `highest` if it opens the item of a list with that place or number; `other` if it has to be
+  `first`, `last`, `lowest` or `highest` if it opens the item of a list with that place or number, by its price if it shows one. `show_flow` tells under `by` and `number` what was
+  understood; if there is no `by`, no such rule fitted. `other` if it has to be
   thought through each time, which uses the person's model account on every run. Avoid `other` where a rule will do.
 - In a read step, call `learn_fields` with rows you copied exactly from the page, from the first row on, every row with the
-  same fields. Later runs then read those places without a model. The answer shows what will be read; compare it.
+  same fields. Later runs then read those places without a model. The answer shows what will be read; compare it. Names that a list cuts
+  off with "..." are often whole in the page's list of links; copy them from there.
 
 **3. Save, test, look.** Only a flow that passes its own test is finished.
 
@@ -72,7 +79,7 @@ it out, once and without detours. Everything you do in a step is repeated later.
 9flow run_flow "Cheapest mugs"
 ```
 
-`--plain_report` makes the report a table of the learned fields, with no model. Leave it out if the report needs thinking.
+`--plain_report` makes the report a table of the learned fields in alphabetical order, with no model. Leave it out if the report needs thinking.
 Check three things in the test: the state is `done`, the report has the right values, and `cost` says `no AI` if you
 expected that. If the log says that a step no longer fits the page, repair that step.
 
@@ -113,6 +120,39 @@ do = "send"                    # the person chooses in 9Flow where it goes
 name = "Send to the team"
 prompt = "Send the report"
 ```
+
+### Conditions, several tabs at once, waiting
+
+These are written, not shown. Paths stand between the part and its `end`, and can hold any number of steps:
+
+```toml
+[[step]]
+do = "split"                   # takes the first path that fits, or else the last one
+name = "Did a price drop"
+prompt = "Compare the prices with the last report"
+
+[[step]]
+do = "path"
+name = "Dropped"
+prompt = "A price is lower than in the last report"   # a model decides
+# shows = "Sale"               # or, without a model: the page shows these words
+
+# ... steps of this path ...
+
+[[step]]
+do = "path"
+name = "Otherwise"             # the last path needs no condition
+
+[[step]]
+do = "end"
+```
+
+- `do = "parallel"` has the same form. Each path runs in its own tab, five at most, and begins at its `url`. Write and send
+  the report after its `end`, never inside.
+- `do = "open"` with a `url` opens another page. `do = "wait"` with `minutes = 10` waits.
+- Any step can have `ask_first = true` (the person looks before it) and `may_fail = true` (if it does not work, the flow
+  goes on and the report says so). `rules = "..."` at the top of the file counts for every step a model does.
+- To have the steps inside learned without a model, show them once in a flow of their own, and copy them from `show_flow`.
 
 ## Schedule it
 

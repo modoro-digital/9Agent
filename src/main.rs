@@ -26,6 +26,7 @@ mod approvals;
 #[cfg(target_os = "macos")]
 mod background;
 mod beside;
+mod branch;
 mod chat;
 #[cfg(unix)]
 mod cli;

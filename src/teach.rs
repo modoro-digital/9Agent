@@ -189,18 +189,7 @@ impl Teach {
                     self.steps[ix].step.take = None;
                 } else if number == len + 1 {
                     self.next_id += 1;
-                    let step = Step {
-                        kind,
-                        name,
-                        prompt,
-                        notes: String::new(),
-                        url: None,
-                        decide: Some(decide),
-                        choose,
-                        take: None,
-                        done: vec![],
-                        place: None,
-                    };
+                    let step = Step { prompt, decide: Some(decide), choose, ..Step::new(kind, &name) };
                     self.steps.push(Taught { id: self.next_id, step, status: Status::Now });
                     self.log.push(Line::Step(self.next_id));
                 } else {
@@ -264,16 +253,9 @@ impl Teach {
     pub fn flow(&self) -> Result<Flow, String> {
         let start = self.start.clone().ok_or("There is nothing to save yet.")?;
         let open = Step {
-            kind: Kind::Open,
-            name: "Open the website".into(),
             prompt: format!("Open {start}"),
-            notes: String::new(),
             url: Some(start.to_string()),
-            decide: None,
-            choose: None,
-            take: None,
-            done: vec![],
-            place: None,
+            ..Step::new(Kind::Open, "Open the website")
         };
         let settled = self.steps.iter().map(|s| {
             let mut step = s.step.clone();
@@ -284,15 +266,19 @@ impl Teach {
         // The person may have changed the settings since the last save.
         let old = self.saved.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
         let old = old.and_then(|t| crate::flow::parse(&t).ok());
+        if old.as_ref().is_some_and(|f| crate::branch::any(&f.steps)) {
+            return Err("This flow has paths now, which the chat cannot show. Change it with Edit, under Flows.".into());
+        }
         let known = |s: &Step| taught.iter().any(|t| t.kind == Kind::Send && t.name == s.name);
-        let (motion, permissions, plain_report, sends) = old
+        let (motion, permissions, plain_report, rules, sends) = old
             .map(|f| {
                 let sends = f.steps.into_iter().filter(|s| s.kind == Kind::Send && !known(s));
-                (f.motion, f.permissions, f.plain_report, sends.collect())
+                (f.motion, f.permissions, f.plain_report, f.rules, sends.collect::<Vec<_>>())
             })
-            .unwrap_or((Default::default(), Default::default(), false, vec![]));
+            .unwrap_or_default();
         Ok(Flow {
             name: self.name.trim().to_owned(),
+            rules,
             motion,
             permissions,
             plain_report,
