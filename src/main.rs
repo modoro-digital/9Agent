@@ -57,6 +57,8 @@ mod sends;
 mod settings;
 mod share;
 mod share_ui;
+#[cfg(target_os = "macos")]
+mod shell_path;
 mod tab;
 mod teach;
 mod ui;
@@ -161,9 +163,9 @@ fn own_home() -> Result<std::path::PathBuf, String> {
     let flows = home.join("flows");
     if !flows.exists() {
         // Something to try at the first start.
-        let demo = include_str!("../flows/demo.toml");
         std::fs::create_dir_all(&flows)
-            .and_then(|()| std::fs::write(flows.join("demo.toml"), demo))
+            .and_then(|()| std::fs::write(flows.join("demo.toml"), include_str!("../flows/demo.toml")))
+            .and_then(|()| std::fs::write(flows.join("books.toml"), include_str!("../flows/books.toml")))
             .map_err(|e| format!("{}: {e}", flows.display()))?;
     }
     Ok(home)
@@ -252,6 +254,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(start, Start::Home) && door::show_running() {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    shell_path::fix();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let mut event_loop = EventLoop::with_user_event();
     #[cfg(target_os = "macos")]

@@ -59,6 +59,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["blo
 [dev-dependencies]
 anthropic = { version = "0.5", features = ["test-util"] }
 
+[profile.release]
+strip = true
+
 # Optimise the engine once; keep our own code quick to rebuild.
 [profile.dev]
 debug = false

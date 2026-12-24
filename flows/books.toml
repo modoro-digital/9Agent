@@ -1,0 +1,70 @@
+# A practice shop. Everything here was learned already, so it runs without AI.
+name = "Book prices"
+plain_report = true
+
+[[step]]
+do = "open"
+name = "Open the shop"
+prompt = "Open the practice bookshop"
+url = "https://books.toscrape.com/"
+
+[[step]]
+do = "parallel"
+name = "Look at two shelves at once"
+
+[[step]]
+do = "path"
+name = "Travel"
+url = "https://books.toscrape.com/catalogue/category/books/travel_2/index.html"
+
+[[step]]
+do = "read"
+name = "Read the first five"
+prompt = "Read title and price of the first five books"
+decide = false
+take = { list = "ol.row>li", limit = 5, fields = { price = { at = "p.price_color/0" }, title = { at = "a/1" } } }
+
+[[step]]
+do = "path"
+name = "Mystery"
+url = "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html"
+
+[[step]]
+do = "read"
+name = "Read the first five"
+prompt = "Read title and price of the first five books"
+decide = false
+take = { list = "ol.row>li", limit = 5, fields = { price = { at = "p.price_color/0" }, title = { at = "a/1" } } }
+
+[[step]]
+do = "end"
+
+[[step]]
+do = "open"
+name = "Open one book"
+prompt = "Open the page of one book"
+url = "https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html"
+
+[[step]]
+do = "split"
+name = "Can it be bought"
+prompt = "Look at the stock"
+
+[[step]]
+do = "path"
+name = "In stock"
+shows = "In stock"
+
+[[step]]
+do = "read"
+name = "The book of the day"
+prompt = "Read title, price and stock"
+decide = false
+take = { list = "article.product_page", limit = 1, fields = { price = { at = "p.price_color/0" }, stock = { at = "p.instock.availability/0" }, title = { at = "h1/0" } } }
+
+[[step]]
+do = "path"
+name = "Otherwise"
+
+[[step]]
+do = "end"
