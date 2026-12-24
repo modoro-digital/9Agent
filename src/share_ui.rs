@@ -1,0 +1,165 @@
+//! The parts of the panel for giving a flow away, taking one in, and filling in its inputs.
+
+use std::path::{Path, PathBuf};
+
+use egui::{RichText, TextEdit, Ui};
+
+use crate::flow::Flow;
+use crate::share::{self, Summary};
+use crate::ui::{GOOD, MUTED, WARN};
+
+pub enum Cmd {
+    Set {
+        flow: PathBuf,
+        input: String,
+        value: String,
+    },
+    /// Asks the person for a file.
+    #[cfg(target_os = "macos")]
+    Choose,
+    /// Asks the person where to save.
+    #[cfg(target_os = "macos")]
+    SaveAs(String),
+    Export(PathBuf),
+    Import(PathBuf),
+    Add,
+}
+
+#[derive(Default)]
+pub struct Desk {
+    /// The flow that is being given away: its file, and a copy that is made ready for others.
+    out: Option<(PathBuf, Flow)>,
+    replace: String,
+    name: String,
+    /// The flow that somebody gave, before it is added.
+    pub arrived: Option<Flow>,
+    pub note: Option<Result<String, String>>,
+}
+
+impl Desk {
+    pub fn text(&self) -> Result<String, String> {
+        share::export(&self.out.as_ref().ok_or("Choose a flow to share first.")?.1)
+    }
+}
+
+/// What this flow asks its user.
+pub fn inputs(ui: &mut Ui, path: &Path, flow: &mut Flow, cmds: &mut Vec<Cmd>) {
+    for input in &flow.inputs {
+        let value = flow.values.entry(input.clone()).or_default();
+        let empty = value.trim().is_empty();
+        ui.colored_label(if empty { WARN } else { MUTED }, input);
+        let field = TextEdit::singleline(value).id_salt((path, "input", input)).desired_width(f32::INFINITY);
+        if ui.add(field.hint_text("Fill this in")).lost_focus() {
+            cmds.push(Cmd::Set { flow: path.to_owned(), input: input.clone(), value: value.clone() });
+        }
+    }
+    // An empty answer is no answer, and the flow must not run with it.
+    flow.values.retain(|_, v| !v.trim().is_empty());
+}
+
+pub fn give(ui: &mut Ui, path: &Path, flow: &Flow, desk: &mut Desk, cmds: &mut Vec<Cmd>) {
+    let shown = egui::CollapsingHeader::new("Share").id_salt((path, "share")).show(ui, |ui| {
+        if desk.out.as_ref().is_none_or(|(p, _)| p != path) {
+            desk.out = Some((path.to_owned(), flow.clone()));
+            desk.note = None;
+        }
+        let Some((_, copy)) = &mut desk.out else { return };
+        small(
+            ui,
+            "Makes a file for somebody else. Your sign-ins, approvals, schedule and places to send to stay here.",
+        );
+        describe(ui, &share::summary(copy));
+        ui.label(RichText::new("Let the other person fill in").strong());
+        for input in &copy.inputs {
+            ui.colored_label(GOOD, input);
+        }
+        ui.horizontal(|ui| {
+            ui.add(TextEdit::singleline(&mut desk.replace).hint_text("Hanoi").desired_width(100.));
+            ui.label("as");
+            ui.add(TextEdit::singleline(&mut desk.name).hint_text("City").desired_width(80.));
+        });
+        if ui.button("Replace everywhere").clicked() {
+            desk.note = Some(share::make_input(copy, &desk.replace, desk.name.trim()).map(|n| {
+                desk.replace.clear();
+                desk.name.clear();
+                format!("Replaced in {n} place{}", if n == 1 { "" } else { "s" })
+            }));
+        }
+        ui.horizontal(|ui| {
+            #[cfg(target_os = "macos")]
+            if ui.button("Save the file").clicked() {
+                cmds.push(Cmd::SaveAs(copy.name.clone()));
+            }
+            if ui.button("Start over").clicked() {
+                desk.note = None;
+                *copy = flow.clone();
+            }
+        });
+        note(ui, desk.note.as_ref());
+    });
+    if shown.fully_closed() && desk.out.as_ref().is_some_and(|(p, _)| p == path) {
+        desk.out = None;
+    }
+}
+
+/// Somebody else made it, so the person sees what it does before it is here.
+pub fn take(ui: &mut Ui, desk: &mut Desk, cmds: &mut Vec<Cmd>) {
+    let Some(flow) = &desk.arrived else {
+        #[cfg(target_os = "macos")]
+        if ui.button("Add a flow from a file").clicked() {
+            cmds.push(Cmd::Choose);
+        }
+        if desk.out.is_none() {
+            note(ui, desk.note.as_ref());
+        }
+        return;
+    };
+    ui.label(RichText::new(format!("Add \"{}\"?", flow.name)).strong());
+    describe(ui, &share::summary(flow));
+    if !flow.inputs.is_empty() {
+        ui.label(format!("You fill in: {}", flow.inputs.join(", ")));
+    }
+    small(ui, "Only add flows from people you trust. It asks you before steps such as buy or send.");
+    let (add, cancel) = ui.horizontal(|ui| (ui.button("Add this flow").clicked(), ui.button("Cancel").clicked())).inner;
+    if add {
+        cmds.push(Cmd::Add);
+    } else if cancel {
+        desk.arrived = None;
+    }
+}
+
+fn describe(ui: &mut Ui, s: &Summary) {
+    ui.label(format!("Opens: {}", s.sites.join(", ")));
+    if s.inside {
+        ui.colored_label(WARN, "This is an address on your own computer or network.");
+    }
+    if s.any_site {
+        small(ui, "It may also follow links to any public site.");
+    }
+    if !s.types.is_empty() {
+        ui.label(format!("Types: {}", s.types.join(" | ")));
+    }
+    if !s.presses.is_empty() {
+        ui.colored_label(WARN, format!("Presses: {}", s.presses.join(", ")));
+    }
+    if s.sends {
+        ui.label("Sends its report to a place that each person chooses.");
+    }
+    egui::CollapsingHeader::new(format!("Its {} steps", s.steps.len())).id_salt("steps").show(ui, |ui| {
+        for step in &s.steps {
+            ui.label(step);
+        }
+    });
+}
+
+fn note(ui: &mut Ui, note: Option<&Result<String, String>>) {
+    match note {
+        Some(Ok(text)) => drop(ui.colored_label(GOOD, text)),
+        Some(Err(e)) => drop(ui.colored_label(WARN, e)),
+        None => {}
+    }
+}
+
+fn small(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.).color(MUTED));
+}

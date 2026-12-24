@@ -41,6 +41,8 @@ use crate::schedule;
 use crate::send_ui;
 use crate::sends;
 use crate::settings;
+use crate::share;
+use crate::share_ui;
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
 use crate::{AppEvent, Start, Waker};
@@ -180,7 +182,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         let mut browser = Browser::open(event_loop, &self.proxy, &self.runtime, &self.start);
         match std::mem::replace(&mut self.start, Start::Home) {
-            Start::Flow(flow) => browser.run_flow_from_window(flow, &self.runtime, &self.proxy),
+            Start::Flow(flow) => browser.run_flow_from_window(*flow, &self.runtime, &self.proxy),
             Start::Mcp | Start::Background => {}
             Start::Home => drop(browser.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
         }
@@ -199,6 +201,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Quit => event_loop.exit(),
             AppEvent::Composio(news) => b.shell.send.news(news),
+            AppEvent::Picked(cmd) => b.share(cmd, &self.proxy),
             AppEvent::Tried(result) => b.shell.send.note = Some(result),
             AppEvent::Show => b.show(true),
             // A start in the background also counts as coming to the front.
@@ -354,6 +357,9 @@ impl ApplicationHandler<AppEvent> for App {
                 b.hide();
             }
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::DroppedFile(path) if path.extension().is_some_and(|e| e == share::EXTENSION) => {
+                b.share(share_ui::Cmd::Import(path), &self.proxy);
+            }
             WindowEvent::RedrawRequested => {
                 b.draw();
                 for cmd in std::mem::take(&mut b.shell.cmds) {
@@ -475,6 +481,7 @@ impl Browser {
             flows: flow::load_dir(Path::new("flows")),
             notice: (!problems.is_empty()).then(|| problems.join(" ")),
             send: Default::default(),
+            desk: Default::default(),
             teach: Default::default(),
             chat: Default::default(),
             cmds: vec![],
@@ -739,6 +746,36 @@ impl Browser {
         self.shell.flows = flow::load_dir(Path::new("flows"));
     }
 
+    #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
+    fn share(&mut self, cmd: share_ui::Cmd, proxy: &EventLoopProxy<AppEvent>) {
+        let desk = &mut self.shell.desk;
+        let done = match cmd {
+            #[cfg(target_os = "macos")]
+            share_ui::Cmd::Choose => return crate::dialogs::open(proxy),
+            #[cfg(target_os = "macos")]
+            share_ui::Cmd::SaveAs(name) => return crate::dialogs::save(&name, proxy),
+            share_ui::Cmd::Set { flow, input, value } => share::save_input(Path::new(""), &flow, &input, &value)
+                .map(|()| None)
+                .map_err(|e| format!("Not saved: {e}")),
+            share_ui::Cmd::Export(path) => {
+                let written = desk.text().and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string()));
+                written.map(|()| Some(format!("Saved {}", path.display()))).map_err(|e| format!("Not saved: {e}"))
+            }
+            share_ui::Cmd::Import(path) => share::import(&path).map(|flow| {
+                desk.arrived = Some(flow);
+                None
+            }),
+            share_ui::Cmd::Add => {
+                let Some(flow) = &desk.arrived else { return };
+                let added = share::add(flow, Path::new("flows"));
+                added.map(|_| Some(format!("Added \"{}\"", flow.name))).inspect(|_| desk.arrived = None)
+            }
+        };
+        desk.note = done.transpose();
+        self.shell.flows = flow::load_dir(Path::new("flows"));
+        self.window.request_redraw();
+    }
+
     fn write_down(&mut self, run: history::Run) {
         if run.by == SCHEDULE && run.error.is_some() {
             notify("A scheduled flow did not work. Open 9Flow to see why.");
@@ -841,6 +878,9 @@ impl Browser {
         runtime: &Handle,
         proxy: &EventLoopProxy<AppEvent>,
     ) -> Result<(), String> {
+        // Before the answers are filled in: a test with other answers is still a test of this flow.
+        let version = flow.version();
+        let flow = share::filled(flow)?;
         if self.tabs.len() + flow.agents.len() > TABS_MAX {
             return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
         }
@@ -867,7 +907,6 @@ impl Browser {
         };
         let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Flow window."))?;
         let many = flow.agents.len() > 1;
-        let version = flow.version();
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
             let url = crate::web_url(&spec.start).expect("checked when the flow was read");
             let limits = Arc::new(Limits {
@@ -1103,6 +1142,7 @@ impl Browser {
                 };
             }
             Cmd::Send(cmd) => self.send(cmd, runtime, proxy),
+            Cmd::Share(cmd) => self.share(cmd, proxy),
             #[cfg(target_os = "macos")]
             Cmd::StartAtLogin(on) => {
                 self.shell.notice = crate::login::set(on).err().map(|e| format!("Not changed: {e}"));

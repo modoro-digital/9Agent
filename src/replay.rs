@@ -13,7 +13,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::{self, Action, Job, Kit, Msg, Part, Provider, Target};
-use crate::flow::{Kind, ScriptStep, Step, Take};
+use crate::flow::{ANY, Kind, ScriptStep, Step, Take};
 use crate::sends;
 use crate::tab;
 
@@ -461,6 +461,11 @@ fn fits(want: &ScriptStep, got: &ScriptStep) -> bool {
     let shape = |l: &str| (l.split('/').next().map(str::to_owned), l.matches('/').count());
     let there = match (&want.lands, &got.lands) {
         (Some(a), Some(b)) if want.rank.is_some() && !want.once && !got.once => shape(a) == shape(b),
+        // Whether a purchase worked is too much to leave open.
+        (Some(a), Some(b)) if a.contains(ANY) && !want.once && !got.once => {
+            a.split('/').count() == b.split('/').count()
+                && a.split('/').zip(b.split('/')).all(|(a, b)| a == b || a.contains(ANY))
+        }
         (Some(_), _) => want.lands == got.lands,
         (None, _) => true,
     };
@@ -615,6 +620,8 @@ mod tests {
         assert_eq!(s.done[0].rank, Some(rank("lowest")));
         let want = ScriptStep { lands: Some("a.com/p/red-mug".into()), ..s.done[0].clone() };
         assert!(fits(&want, &click("a.com/p/blue-mug")) && !fits(&want, &click("a.com/login")));
+        let mine = ScriptStep { lands: Some("a.com/{}/x".into()), rank: None, ..want.clone() };
+        assert!(fits(&mine, &click("a.com/hanoi/x")) && !fits(&mine, &click("a.com/hanoi/y")));
         let buy = ScriptStep { once: true, lands: Some("a.com/order/thanks".into()), ..want };
         assert!(!fits(&buy, &click("a.com/order/failed")), "a purchase must end exactly as before");
     }

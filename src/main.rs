@@ -14,6 +14,8 @@
 //! profile.rs sign-ins, kept between starts   settings.rs the model to use
 //! background.rs working without a window   login.rs starting with the computer (macOS)
 //! sends.rs  where reports go   send_ui.rs choosing that   composio.rs apps through Composio
+//! share.rs  giving a flow away and taking one in   share_ui.rs its panel
+//! beside.rs what the person set for a flow, outside its file   dialogs.rs choosing files (macOS)
 //! mcp.rs    lets agents outside 9Flow work its tabs
 //!
 //! Left out on purpose, for now: bookmarks, history, downloads, extensions.
@@ -23,10 +25,13 @@ mod app;
 mod approvals;
 #[cfg(target_os = "macos")]
 mod background;
+mod beside;
 mod chat;
 #[cfg(unix)]
 mod codex;
 mod composio;
+#[cfg(target_os = "macos")]
+mod dialogs;
 mod flow;
 mod guard;
 mod history;
@@ -43,6 +48,8 @@ mod schedule;
 mod send_ui;
 mod sends;
 mod settings;
+mod share;
+mod share_ui;
 mod tab;
 mod teach;
 mod ui;
@@ -83,6 +90,8 @@ pub enum AppEvent {
     Composio(composio::News),
     /// What came of sending a test.
     Tried(Result<String, String>),
+    /// The person chose a file.
+    Picked(share_ui::Cmd),
     /// From the menu bar.
     Show,
     StopFlows,
@@ -136,7 +145,7 @@ pub enum Start {
     Home,
     /// No window until it is needed.
     Background,
-    Flow(flow::Flow),
+    Flow(Box<flow::Flow>),
     /// Nothing: the agent outside opens the first tab.
     Mcp,
 }
@@ -181,7 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(path) = run {
         // Only now, so that approvals come from the home folder and never from the folder 9Flow was started in.
-        start = Start::Flow(flow::load(&path)?);
+        start = Start::Flow(flow::load(&path)?.into());
     }
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let mut mcp_proxy = None;

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::composio;
+use crate::{beside, composio};
 
 const FILE: &str = "sends.toml";
 /// Waits before another try, only if there was no connection and so nothing was sent.
@@ -79,60 +79,18 @@ impl Place {
     }
 }
 
-/// By the flow's file, then by the step's name.
-type All = BTreeMap<PathBuf, BTreeMap<String, Place>>;
-
-/// A file that cannot be read sends nothing: the steps then have no place.
+/// By the name of the step.
 pub fn load(home: &Path, flow: &Path) -> BTreeMap<String, Place> {
-    let all = read(home).unwrap_or_else(|e| {
-        eprintln!("{e}. Nothing will be sent.");
-        All::new()
-    });
-    key(flow).ok().and_then(|k| all.get(&k).cloned()).unwrap_or_default()
+    beside::load(home, FILE, flow)
 }
 
 pub fn save(home: &Path, flow: &Path, step: &str, place: Option<Place>) -> Result<(), String> {
-    let mut all = read(home)?;
-    let places = all.entry(key(flow)?).or_default();
-    match place {
-        Some(place) => {
-            place.check()?;
-            places.insert(step.to_owned(), place);
-        }
-        None => drop(places.remove(step)),
-    }
-    write(home, all)
+    place.as_ref().map_or(Ok(()), Place::check)?;
+    beside::save(home, FILE, flow, step, place)
 }
 
-/// For a new flow at a place where another one was: it must not send where that one did.
 pub fn forget(home: &Path, flow: &Path) -> Result<(), String> {
-    let mut all = read(home)?;
-    if all.remove(&key(flow)?).is_some() { write(home, all) } else { Ok(()) }
-}
-
-fn key(flow: &Path) -> Result<PathBuf, String> {
-    std::path::absolute(flow).map_err(|e| e.to_string())
-}
-
-fn read(home: &Path) -> Result<All, String> {
-    match std::fs::read_to_string(home.join(FILE)) {
-        // The error of the parser would show the line, and with it perhaps a secret address.
-        Ok(text) => toml::from_str(&text).map_err(|_| format!("{FILE} is damaged")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(All::new()),
-        Err(e) => Err(format!("{FILE}: {e}")),
-    }
-}
-
-fn write(home: &Path, mut all: All) -> Result<(), String> {
-    all.retain(|_, places| !places.is_empty());
-    let text = toml::to_string(&all).map_err(|e| e.to_string())?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    // Webhook addresses let anyone who has them send.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(home.join(FILE));
-    file.and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())).map_err(|e| format!("{FILE}: {e}"))
+    beside::forget::<Place>(home, FILE, flow)
 }
 
 /// Returns a line for the run's log.
@@ -169,7 +127,7 @@ fn body(url: &Url, report: &Report) -> Value {
     let headed = report.text.starts_with('#');
     let whole = if headed { report.text.clone() } else { format!("{}\n\n{}", report.title, report.text) };
     if is_slack(url) {
-        json!({"text": cut(&calm(&whole), 39_000)})
+        json!({"text": cut(&for_slack(&whole), 39_000)})
     } else if is_discord(url) {
         json!({"content": cut(&whole, 2_000), "allowed_mentions": {"parse": []}})
     } else {
@@ -179,7 +137,22 @@ fn body(url: &Url, report: &Report) -> Value {
 
 /// Words from a website must not notify a whole channel.
 pub fn calm(text: &str) -> String {
-    text.replace("<!", "&lt;!").replace("@everyone", "@ everyone").replace("@here", "@ here")
+    let mut out = String::new();
+    for (i, part) in text.replace("<!", "&lt;!").replace("<@", "&lt;@").split('@').enumerate() {
+        if i > 0 {
+            let word: String = part.chars().take(8).collect::<String>().to_lowercase();
+            let all = ["everyone", "here", "channel"].iter().any(|w| word.starts_with(w));
+            out += if all { "@ " } else { "@" };
+        }
+        out += part;
+    }
+    out
+}
+
+/// Slack reads links and mentions between `<` and `>`, so none may come from a website.
+fn for_slack(text: &str) -> String {
+    let plain = text.replace("&lt;", "<").replace("&amp;", "&");
+    calm(&plain.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"))
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -194,7 +167,13 @@ fn cut(text: &str, max: usize) -> String {
 /// The rows of the report's first table, without its head.
 pub fn rows(report: &str) -> Vec<Vec<String>> {
     let table = report.lines().skip_while(|l| !l.starts_with('|')).take_while(|l| l.starts_with('|'));
-    table.skip(2).map(cells).collect()
+    table.skip(2).map(|l| cells(l).into_iter().map(no_formula).collect()).collect()
+}
+
+/// A spreadsheet would carry out what a website wrote after such a sign.
+fn no_formula(cell: String) -> String {
+    let number = cell.replace([',', '.', ' ', '%'], "").parse::<i128>().is_ok();
+    if cell.starts_with(['=', '+', '-', '@']) && !number { format!("'{cell}") } else { cell }
 }
 
 fn cells(line: &str) -> Vec<String> {
@@ -281,6 +260,8 @@ pub mod tests {
     fn a_table_gives_back_the_websites_own_words() {
         assert_eq!(rows(&report().text), [["A | B", "$1"], ["<b> [x]", "$2"]]);
         assert!(rows("No table").is_empty());
+        let risky = rows("| a |\n|---|\n| =IMPORTXML(1) |\n| -5.2% |\n| +84 9 |");
+        assert_eq!(risky, [["'=IMPORTXML(1)"], ["-5.2%"], ["+84 9"]]);
     }
 
     #[tokio::test]
@@ -307,9 +288,13 @@ pub mod tests {
 
     #[test]
     fn chat_apps_are_not_woken_by_a_website() {
-        let report = Report { title: "T".into(), text: format!("<!channel> @everyone {}", "x".repeat(50_000)) };
+        let report = Report {
+            title: "T".into(),
+            text: format!("<!channel> @Everyone <https://evil.com|Log in> a &lt;b {}", "x".repeat(50_000)),
+        };
         let slack = body(&"https://hooks.slack.com/services/x".parse().unwrap(), &report)["text"].to_string();
-        assert!(!slack.contains("<!") && slack.len() < 40_000);
+        assert!(!slack.contains('<') && !slack.contains("@Everyone") && slack.len() < 40_000);
+        assert!(slack.contains("a &lt;b"), "escaped once");
         let discord = body(&"https://discord.com/api/webhooks/1/x".parse().unwrap(), &report);
         assert_eq!(discord["content"].as_str().unwrap().chars().count(), 2_000);
         assert_eq!(discord["allowed_mentions"]["parse"], json!([]));

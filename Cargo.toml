@@ -48,11 +48,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 security-framework = "3.7"
 # The icon in the menu bar, for working without a window. macOS's own interface for it would need its own event code.
 tray-icon = { version = "0.29", default-features = false }
-# Staying awake, and showing the window without taking the keyboard. The versions winit and Servo already bring.
+# Staying awake, choosing files, and showing the window without taking the keyboard. The versions winit and Servo already bring.
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSNotification", "NSOperation", "NSProcessInfo", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL"] }
 
 [dev-dependencies]
 anthropic = { version = "0.5", features = ["test-util"] }

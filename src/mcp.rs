@@ -94,6 +94,11 @@ impl Server {
                 flow.permissions = flow.permissions.within(&self.limits.permissions)?;
                 // The person's yes was for their own runs. An agent could start this one again and again.
                 flow.approvals = Default::default();
+                if self.limits.permissions.access == limits::Access::Read
+                    && flow.steps.iter().any(|s| s.kind == flow::Kind::Send)
+                {
+                    return Err("This flow sends its report, and this agent may only read.".into());
+                }
                 // A flow's start page is trusted when the person runs it. Here another agent does.
                 for spec in &flow.agents {
                     self.check(&crate::web_url(&spec.start)?)?;

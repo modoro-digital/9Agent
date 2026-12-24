@@ -169,3 +169,9 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Composio is written from its public documentation. Not tested with a real key, a real Slack, or a real Discord.
     Its documentation does not show the form of an action's fields; 9Flow expects a JSON schema.
 - 2026-12-24: Eleventh review. Flows started over MCP no longer use the person's "never ask".
+- 2026-12-25: Sharing (`share.rs`, `share_ui.rs`, `dialogs.rs`, `beside.rs`). By clicks and text sent through the window's own
+  input code: a flow with "Ho Chi Minh" became one with the input City, was exported, added in an empty home folder, filled in
+  with another city and run from memory, with no AI. The file held neither the city, the webhook, nor the Composio account.
+  - Not tested: macOS's own file windows and dragging a file onto the window, since the screen was locked.
+- 2026-12-25: Twelfth review. An agent that may only read cannot start a flow that sends. Website text cannot become a formula in
+  a spreadsheet row, nor a link or a mention in Slack.

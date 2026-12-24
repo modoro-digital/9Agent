@@ -272,21 +272,27 @@ impl Teach {
             step.settle();
             step
         });
-        let steps = std::iter::once(open).chain(settled).collect();
+        let taught: Vec<_> = std::iter::once(open).chain(settled).collect();
         // The person may have changed the settings since the last save.
         let old = self.saved.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
         let old = old.and_then(|t| crate::flow::parse(&t).ok());
-        let (motion, permissions, plain_report) =
-            old.map(|f| (f.motion, f.permissions, f.plain_report)).unwrap_or_default();
+        let (motion, permissions, plain_report, sends) = old
+            .map(|f| {
+                let sends = f.steps.into_iter().filter(|s| s.kind == Kind::Send);
+                (f.motion, f.permissions, f.plain_report, sends.collect())
+            })
+            .unwrap_or((Default::default(), Default::default(), false, vec![]));
         let flow = Flow {
             name: self.name.trim().to_owned(),
             motion,
             permissions,
             plain_report,
             agents: vec![],
-            steps,
+            steps: taught.into_iter().chain(sends).collect(),
             path: None,
             approvals: Default::default(),
+            inputs: vec![],
+            values: Default::default(),
         };
         let path = crate::flow::save(&flow, dir, self.saved.as_deref())?;
         self.agent_says(format!(

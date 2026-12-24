@@ -20,6 +20,7 @@ use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::schedule::{self, Schedule};
 use crate::send_ui;
 use crate::settings::Settings;
+use crate::share_ui;
 use crate::tab::{State, Tab};
 use crate::teach::Teach;
 
@@ -60,6 +61,7 @@ pub enum Cmd {
     StartAtLogin(bool),
     SaveSettings(PathBuf, flow::Settings),
     Send(send_ui::Cmd),
+    Share(share_ui::Cmd),
     #[cfg(target_os = "macos")]
     SaveKey,
     #[cfg(target_os = "macos")]
@@ -95,6 +97,7 @@ pub struct Shell {
     /// Earlier runs, oldest first.
     pub runs: Vec<history::Run>,
     pub send: send_ui::Form,
+    pub desk: share_ui::Desk,
     pub teach: Teach,
     pub chat: Chat,
     pub cmds: Vec<Cmd>,
@@ -483,6 +486,8 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     if let Some(line) = history::summary(&runs) {
                         ui.label(RichText::new(line).size(12.).color(MUTED));
                     }
+                    let mut shares = vec![];
+                    share_ui::inputs(ui, path, flow, &mut shares);
                     let approvals = flow.approvals.clone();
                     if schedule(
                         ui,
@@ -501,6 +506,8 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     let mut sends = vec![];
                     send_ui::section(ui, path, flow, &mut shell.send, &mut sends);
                     shell.cmds.extend(sends.into_iter().map(Cmd::Send));
+                    share_ui::give(ui, path, flow, &mut shell.desk, &mut shares);
+                    shell.cmds.extend(shares.into_iter().map(Cmd::Share));
                     if approvals != flow.approvals {
                         shell.cmds.push(Cmd::SaveApprovals(path.clone(), flow.approvals.clone()));
                     }
@@ -510,6 +517,10 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                 }
             }
         }
+        let mut shares = vec![];
+        share_ui::take(ui, &mut shell.desk, &mut shares);
+        shell.cmds.extend(shares.into_iter().map(Cmd::Share));
+        ui.separator();
         ui.horizontal(|ui| {
             ui.label("Run on");
             ui.selectable_value(&mut shell.provider, Provider::Codex, "GPT");

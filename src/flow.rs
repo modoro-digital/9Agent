@@ -19,6 +19,9 @@ use crate::sends::Place;
 #[serde(deny_unknown_fields)]
 pub struct Flow {
     pub name: String,
+    /// What differs from person to person: `{City}` in the steps stands for the answer. See `share.rs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
     #[serde(default)]
     pub motion: Motion,
     #[serde(default)]
@@ -36,6 +39,9 @@ pub struct Flow {
     pub path: Option<PathBuf>,
     #[serde(skip)]
     pub approvals: Approvals,
+    /// The person's answers, by input.
+    #[serde(skip)]
+    pub values: BTreeMap<String, String>,
 }
 
 impl Flow {
@@ -214,6 +220,9 @@ pub struct Rank {
     pub number: Option<String>,
 }
 
+/// A part of `lands` that depends on the person's answer. No real address has these signs.
+pub const ANY: &str = "{}";
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptStep {
@@ -264,6 +273,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         (false, None) => {}
     }
     flow.motion.check()?;
+    flow.inputs.iter().try_for_each(|i| crate::share::check_name(i))?;
     flow.permissions.check()?;
     for a in &flow.agents {
         let start = crate::web_url(&a.start).map_err(|e| format!("agent \"{}\": {e}", a.name))?;
@@ -301,7 +311,8 @@ pub fn save(flow: &Flow, dir: &Path, old: Option<&Path>) -> Result<PathBuf, Stri
 fn forget(home: &Path, path: &Path) -> Result<(), String> {
     crate::approvals::forget(home, path)?;
     crate::schedule::forget(home, path)?;
-    crate::sends::forget(home, path)
+    crate::sends::forget(home, path)?;
+    crate::share::forget(home, path)
 }
 
 /// Adds a step at the end that sends the report, and returns its name.
@@ -401,7 +412,18 @@ fn with_settings(text: &str, settings: &Settings) -> Result<String, String> {
 /// Remembers what worked for step number `at`, unless the person has changed that step since the run began.
 pub fn save_learned(path: &Path, at: usize, step: &Step) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    std::fs::write(path, with_learned(&text, at, step)?).map_err(|e| e.to_string())
+    let now = load(path)?;
+    let mut step = step.clone();
+    if let Some(file) = now.steps.get(at).filter(|_| !now.inputs.is_empty()) {
+        // It ran with the person's answers, which do not belong in the file.
+        let ran = crate::share::filled(now.clone())?;
+        if ran.steps.get(at).is_some_and(|r| (&r.prompt, &r.notes, &r.name) == (&step.prompt, &step.notes, &step.name))
+        {
+            (step.prompt, step.notes, step.name) = (file.prompt.clone(), file.notes.clone(), file.name.clone());
+        }
+        crate::share::emptied(&mut step.done, &now.inputs, &now.values);
+    }
+    std::fs::write(path, with_learned(&text, at, &step)?).map_err(|e| e.to_string())
 }
 
 fn with_learned(text: &str, at: usize, step: &Step) -> Result<String, String> {
@@ -452,6 +474,9 @@ pub fn load(path: &Path) -> Result<Flow, String> {
     let mut flow = parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
     flow.approvals = crate::approvals::load(Path::new(""), path);
     flow.path = Some(path.to_owned());
+    if !flow.inputs.is_empty() {
+        flow.values = crate::share::load_inputs(Path::new(""), path);
+    }
     if flow.steps.iter().any(|s| s.kind == Kind::Send) {
         let mut places = crate::sends::load(Path::new(""), path);
         flow.steps.iter_mut().filter(|s| s.kind == Kind::Send).for_each(|s| s.place = places.remove(&s.name));
