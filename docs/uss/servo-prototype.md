@@ -183,3 +183,34 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - The question to let an agent in appeared, and a click answered it.
 - 2026-12-25: Thirteenth review. An input cannot stand for a site; the preview of a shared flow lists every action; adding a
   flow drops an old schedule from memory too, not only from the file.
+- 2026-12-25: Paths, several tabs at once and waiting (`branch.rs`), and the editor for them (`editor.rs`, `editor_ui.rs`).
+  - Two tabs at once, a failing step passed over and a split by words: 4 s, 0 tokens. A split that the AI decides by the
+    last report took the right path before and after the report changed: 1 call, about 4,500 tokens.
+  - By clicks, drags and text sent through the window's own input code: adding, moving and undoing steps, saving, running.
+  - Not tested: a real trackpad, the question before a draft is thrown away, a schedule set inside the editor.
+- 2026-12-25: 9Flow.app (`scripts/bundle-mac.sh`), opened as by a double-click. It ran "Book prices" with 0 tokens and a step
+  with Codex, and quit cleanly. Not tested: another Mac, an Intel Mac. It is not notarized, so macOS stops a copy that was
+  sent to somebody.
+- 2026-12-25: Turns at each site (`pace.rs`). Four pages of one site opened exactly 1 s apart over four tabs. A page that
+  answered 429 was opened again after 30 s and read. Not tested: the notice at a CAPTCHA by eye.
+- 2026-12-25: Only what changed (`changes.rs`). Four runs against a shop: the first sent everything, an equal one sent nothing,
+  one with a new price and a new item sent those rows and the old price, and an equal one sent nothing. 0 tokens each.
+- 2026-12-25: A picture of every step (`proof.rs`), for a run that worked and one that failed at its last step.
+- 2026-12-25: Ads and trackers (`blocklist.rs`). With 100,178 hosts from easylist.to, Google Tag Manager did not run on a test
+  page, and did with the setting off.
+- 2026-12-25: Memory, the same five pages opened one after another, whole process tree, one measurement each. Chrome ran
+  without a window and with an empty profile. 9Flow is lighter at the start and heavier with several pages, so memory is not
+  a reason to choose it yet. Most of it is the engine's own page data.
+
+  | Pages open | 9Flow | Chrome |
+  | --- | --- | --- |
+  | none | 62 MB | 275 MB |
+  | Books to Scrape | 164 MB | 311 MB |
+  | and a long Wikipedia article | 597 MB | 421 MB |
+  | and Hacker News | 653 MB | 390 MB |
+  | and BBC News | 691 MB | 397 MB |
+  | and GitHub | 899 MB | 532 MB |
+
+- 2026-12-25: Another source when one is blocked needs no feature of its own: mark the step "may fail" and split on what the
+  page shows. Web Bot Auth, which lets sites recognise an honest bot by its signature, waits for the owner: it needs a domain
+  that publishes 9Flow's public key.
