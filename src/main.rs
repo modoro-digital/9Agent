@@ -147,16 +147,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut start = Start::Home;
     let mut limits = limits::Limits::default();
     let mut home = false;
+    let mut run = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), &start) {
-            ("--run", Start::Home) => {
-                let path = args.next().ok_or("--run needs a flow file")?;
-                // Before the home folder changes what it means.
-                start = Start::Flow(flow::load(&std::path::absolute(path)?)?);
+            // Absolute, because the home folder changes what it means.
+            ("--run", Start::Home) if run.is_none() => {
+                run = Some(std::path::absolute(args.next().ok_or("--run needs a flow file")?)?);
             }
-            ("--background", Start::Home) => start = Start::Background,
-            ("mcp", Start::Home) => start = Start::Mcp,
+            ("--background", Start::Home) if run.is_none() => start = Start::Background,
+            ("mcp", Start::Home) if run.is_none() => start = Start::Mcp,
             ("--allow", Start::Mcp) => limits.local.push(web_url(&args.next().ok_or("--allow needs an address")?)?),
             ("--site", Start::Mcp) => limits.permissions.sites.push(args.next().ok_or("--site needs a site name")?),
             ("--read-only", Start::Mcp) => limits.permissions.access = limits::Access::Read,
@@ -172,12 +172,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !home {
         std::env::set_current_dir(own_home()?)?;
     }
+    if let Some(path) = run {
+        // Only now, so that approvals come from the home folder and never from the folder 9Flow was started in.
+        start = Start::Flow(flow::load(&path)?);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let mut mcp_proxy = None;
     if matches!(start, Start::Mcp) {
         let (open, opened) = mpsc::channel();
         let (sender, receiver) = watch::channel(None);
-        runtime.spawn(mcp::Server::new(open, receiver, limits.into(), home).run());
+        runtime.spawn(mcp::Server::new(open, receiver, limits.into()).run());
         // The window needs the main thread. Wait here for the first tab, or for the other agent to leave.
         if opened.recv().is_err() {
             return Ok(());

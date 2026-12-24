@@ -156,3 +156,8 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Not tested: a real login, the menu bar icon by eye and by click, closing the window by hand.
 - 2026-12-24: Ninth review. Words from a website cannot form pictures, links or cells in a table report. A step with
   consequences must end on exactly the page it did before, even if a rule chose it.
+- 2026-12-24: Real sites without a window. The same Google search, a Wikipedia article and the front page of Hacker News
+  were read once hidden and once in the window: same text, and Google showed its results both times, no CAPTCHA. That
+  is one try per site; Google decides this by itself and may ask another day.
+- 2026-12-24: Tenth review. `--run` reads the flow only after the home folder is set, so a folder somebody else made
+  cannot bring approvals along.
