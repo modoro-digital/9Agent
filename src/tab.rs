@@ -108,6 +108,8 @@ pub struct AgentInfo {
     pub flow_name: String,
     /// See `Flow::version`.
     pub version: u64,
+    /// See `Flow::changed`, as it was when the run began.
+    pub changed: Option<chrono::DateTime<chrono::Local>>,
     pub used: Usage,
     /// The tab whose flow opened this one for a path of a parallel part.
     pub lane_of: Option<u64>,
@@ -133,6 +135,7 @@ impl AgentInfo {
             by: "you".into(),
             flow_name: String::new(),
             version: 0,
+            changed: None,
             used: Usage::default(),
             lane_of: None,
             cost: None,

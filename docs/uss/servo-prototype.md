@@ -246,4 +246,7 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   just before its flow starts. Tested: a due flow ran once; one taken off while 9Flow was open did not start or come back.
 - 2026-12-25: Seventeenth review. What the person decides in the window counts only for the flow they saw or ran: if it was
   changed since, "Always allow", approvals and schedules are not saved. By clicks: "Never ask" and "Schedule it" were saved,
-  and a schedule for a flow that was changed before the click was not. Not tested by clicks: "Always allow" in such a case.
+  and a schedule for a flow that was changed before the click was not.
+- 2026-12-25: Eighteenth review. A run remembers which flow it began with, instead of when, because that clock stands still
+  while the computer sleeps. By clicks: "Always in this Flow" was remembered for the same flow; for one that was changed
+  while it ran, the step was done once and nothing was remembered.

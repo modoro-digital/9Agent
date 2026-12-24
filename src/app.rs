@@ -720,7 +720,7 @@ impl Browser {
     fn allow_always(&mut self, id: u64) -> Result<(), String> {
         let whole = self.tab(id).and_then(|t| t.agent.as_ref()).and_then(|a| a.lane_of).unwrap_or(id);
         let of_run = self.tab(whole).and_then(|t| t.agent.as_ref());
-        let of_run = of_run.map(|a| (a.version, Local::now() - a.started.elapsed()));
+        let of_run = of_run.map(|a| (a.version, a.changed, a.limits.permissions.clone()));
         let tab = self.tab(id).ok_or("the tab is closed")?;
         let step = tab.offer.take().ok_or("this button has no words to know it by")?;
         let agent = tab.agent.as_mut().ok_or("the agent has ended")?;
@@ -728,7 +728,7 @@ impl Browser {
         let _still = schedule::hold();
         // The yes is for the flow that runs, not for what an agent has made of it since.
         let now = flow::load(&file)?;
-        if of_run.is_none_or(|(version, began)| now.version() != version || now.changed.is_some_and(|t| t > began)) {
+        if of_run != Some((now.version(), now.changed, now.permissions.clone())) {
             return Err("the flow was changed while it ran".into());
         }
         let mut approvals = approvals::load(Path::new(""), &file);
@@ -1222,7 +1222,7 @@ impl Browser {
         proxy: &EventLoopProxy<AppEvent>,
     ) -> Result<Vec<u64>, String> {
         // Before the answers are filled in: a test with other answers is still a test of this flow.
-        let version = flow.version();
+        let (version, changed) = (flow.version(), flow.changed);
         let flow = share::filled(flow)?;
         if self.tabs.len() + flow.agents.len() > TABS_MAX {
             return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
@@ -1299,7 +1299,7 @@ impl Browser {
                 agent.run = run;
                 agent.flow_file = flow.path.clone();
                 agent.by = by.to_owned();
-                agent.version = version;
+                (agent.version, agent.changed) = (version, changed);
                 agent.flow_name = flow.name.clone();
                 agent.task = Some(task.abort_handle());
             }
