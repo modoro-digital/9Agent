@@ -4,6 +4,7 @@
 //! tab.rs    one page + one agent's cursor and current action
 //! agent.rs  model loop        flow.rs  flow files       ui.rs  toolbar and agent panel
 //! codex.rs  GPT through the Codex CLI
+//! keychain.rs the saved API key (macOS)
 //! motion.rs how the cursor moves and types
 //! mcp.rs    lets agents outside 9Agent work its tabs
 //!
@@ -14,6 +15,8 @@ mod app;
 #[cfg(unix)]
 mod codex;
 mod flow;
+#[cfg(target_os = "macos")]
+mod keychain;
 mod mcp;
 mod motion;
 mod tab;

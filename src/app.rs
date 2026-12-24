@@ -288,6 +288,7 @@ impl Browser {
             grid: false,
             active: 0,
             key: String::new(),
+            key_note: String::new(),
             model: MODEL.into(),
             // Codex needs no key, so it is the better start for someone who has not set one.
             provider: if std::env::var_os("ANTHROPIC_API_KEY").is_none() && on_path("codex") {
@@ -403,12 +404,24 @@ impl Browser {
             return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
         }
         // All or nothing: a missing key must not leave half the agents running.
-        let (provider, key) = (self.shell.provider, self.shell.key.trim());
+        let provider = self.shell.provider;
+        #[cfg(target_os = "macos")]
+        let needs_key = provider == Provider::Claude && flow.agents.iter().any(|a| a.script.is_empty());
+        #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+        let mut key = self.shell.key.trim().to_owned();
+        // Read only when a run needs it, because macOS may stop to ask the person.
+        #[cfg(target_os = "macos")]
+        if needs_key && key.is_empty() && std::env::var_os("ANTHROPIC_API_KEY").is_none() {
+            key = crate::keychain::load()
+                .map_err(|e| format!("The saved key could not be read: {e}"))?
+                .unwrap_or_default();
+        }
         let model = match provider {
             Provider::Claude => self.shell.model.trim(),
             Provider::Codex => self.shell.gpt_model.trim(),
         };
-        let brains: Result<Vec<_>, _> = flow.agents.iter().map(|spec| Brain::new(spec, provider, key, model)).collect();
+        let brains: Result<Vec<_>, _> =
+            flow.agents.iter().map(|spec| Brain::new(spec, provider, &key, model)).collect();
         let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Agent window."))?;
         let many = flow.agents.len() > 1;
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
@@ -456,6 +469,23 @@ impl Browser {
             }
             Cmd::Select(id) => self.select(id),
             Cmd::Close(id) => self.close(id),
+            #[cfg(target_os = "macos")]
+            Cmd::SaveKey => {
+                self.shell.key_note = match crate::keychain::save(self.shell.key.trim()) {
+                    Ok(()) => {
+                        self.shell.key.clear();
+                        "Saved in your Keychain.".into()
+                    }
+                    Err(e) => format!("Not saved: {e}"),
+                };
+            }
+            #[cfg(target_os = "macos")]
+            Cmd::ForgetKey => {
+                self.shell.key_note = match crate::keychain::forget() {
+                    Ok(()) => "No key is saved now.".into(),
+                    Err(e) => format!("Not removed: {e}"),
+                };
+            }
             Cmd::SaveMotion(path, motion) => {
                 self.shell.notice = flow::save_motion(&path, motion).err().map(|e| format!("Motion not saved: {e}"));
             }

@@ -39,6 +39,10 @@ pub enum Cmd {
     Close(u64),
     Run(Flow),
     SaveMotion(PathBuf, Motion),
+    #[cfg(target_os = "macos")]
+    SaveKey,
+    #[cfg(target_os = "macos")]
+    ForgetKey,
     Answer(u64, bool),
     Stop(u64),
     OpenReport(PathBuf),
@@ -52,6 +56,8 @@ pub struct Shell {
     pub grid: bool,
     pub active: u64,
     pub key: String,
+    /// What came of saving or removing the key.
+    pub key_note: String,
     pub model: String,
     pub provider: Provider,
     /// Empty means the one Codex picks.
@@ -259,7 +265,25 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             }
             Provider::Claude => {
                 ui.label("Claude API key, kept until you quit");
-                ui.add(TextEdit::singleline(&mut shell.key).password(true).desired_width(f32::INFINITY));
+                let field = TextEdit::singleline(&mut shell.key).password(true).desired_width(f32::INFINITY);
+                #[cfg(target_os = "macos")]
+                {
+                    ui.add(field.hint_text("Empty uses the saved key"));
+                    ui.horizontal(|ui| {
+                        let typed = !shell.key.trim().is_empty();
+                        if ui.add_enabled(typed, egui::Button::new("Save in Keychain")).clicked() {
+                            shell.cmds.push(Cmd::SaveKey);
+                        }
+                        if ui.button("Remove saved key").clicked() {
+                            shell.cmds.push(Cmd::ForgetKey);
+                        }
+                    });
+                    if !shell.key_note.is_empty() {
+                        ui.colored_label(MUTED, &shell.key_note);
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                ui.add(field);
                 ui.label("Model");
                 ui.add(TextEdit::singleline(&mut shell.model).desired_width(f32::INFINITY));
             }

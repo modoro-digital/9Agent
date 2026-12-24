@@ -77,3 +77,4 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - 2026-12-24: Motion measured in a page: a 650-pixel move took 0.86 s in Natural and 0.19 s in Fast.
 - Next, by the owner's direction: a chat window where the user has an agent demonstrate a flow and corrects it, a step
   editor, schedules, and a shared library of flows. Everything the user builds, runs or shares is called a Flow. 9Agent must keep working alone.
+- 2026-12-24: The Claude API key can be saved in the macOS Keychain. Tested with a throwaway entry, not with a real key.
