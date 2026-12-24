@@ -20,12 +20,18 @@ pub fn open(home: &Path) -> Result<Option<Profile>, String> {
     let dir = home.join("profile");
     let say = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(&dir).map_err(say)?;
+    // A link could lead the sign-ins somewhere others can read them.
+    for path in [&dir, &dir.join("lock")] {
+        if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+            return Err(format!("{} is a link", path.display()));
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(say)?;
     }
-    let lock = File::create(dir.join("lock")).map_err(say)?;
+    let lock = File::options().write(true).create(true).truncate(false).open(dir.join("lock")).map_err(say)?;
     match lock.try_lock() {
         Ok(()) => Ok(Some(Profile { dir: std::path::absolute(&dir).map_err(say)?, _lock: lock })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),

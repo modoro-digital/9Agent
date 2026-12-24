@@ -135,6 +135,12 @@ pub fn save(home: &Path, flow: &Path, schedule: Option<Schedule>) -> Result<(), 
     std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, home.join(FILE))).map_err(|e| e.to_string())
 }
 
+/// For a new flow at a place where another one was: it must not start by itself.
+pub fn forget(home: &Path, flow: &Path) -> Result<(), String> {
+    let key = std::path::absolute(flow).map_err(|e| e.to_string())?;
+    if load(home)?.contains_key(&key) { save(home, flow, None) } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

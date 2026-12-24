@@ -47,6 +47,8 @@ const TABS_MAX: usize = 12;
 const NO_TAB: &str = "You have no tab with that number. It may have been closed.";
 /// The name under which scheduled runs are written down.
 const SCHEDULE: &str = "schedule";
+/// And under which those the person started are.
+const YOU: &str = "you";
 const DUE_CHECK: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -137,7 +139,7 @@ struct Browser {
     /// When to look for scheduled flows again.
     due_check: Instant,
     /// Let go only after Servo has written to it.
-    _profile: Option<Profile>,
+    profile: Option<Profile>,
 }
 
 /// Test aid: writes the window to a folder once a second.
@@ -165,7 +167,7 @@ impl ApplicationHandler<AppEvent> for App {
         if self.browser.is_some() {
             return;
         }
-        let mut browser = Browser::open(event_loop, &self.proxy, &self.runtime);
+        let mut browser = Browser::open(event_loop, &self.proxy, &self.runtime, !matches!(self.start, Start::Mcp));
         match std::mem::replace(&mut self.start, Start::Home) {
             Start::Flow(flow) => browser.run_flow_from_window(flow, &self.runtime, &self.proxy),
             Start::Mcp => {}
@@ -349,7 +351,8 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 impl Browser {
-    fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, runtime: &Handle) -> Self {
+    /// `own` is false if an agent outside started 9Flow, not the person.
+    fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, runtime: &Handle, own: bool) -> Self {
         let window = event_loop
             .create_window(
                 Window::default_attributes().with_title("9Flow").with_inner_size(LogicalSize::new(1440., 900.)),
@@ -385,7 +388,8 @@ impl Browser {
         let home = Path::new("");
         let mut problems: Vec<String> = notice.into_iter().collect();
         let mut take = |problem: String| problems.push(problem);
-        let profile = profile::open(home).unwrap_or_else(|e| {
+        // An agent outside may start 9Flow in a folder somebody else filled, so nothing there runs or is trusted by itself.
+        let profile = if own { profile::open(home) } else { Ok(None) }.unwrap_or_else(|e| {
             take(format!("Sign-ins are not kept: {e}"));
             None
         });
@@ -395,6 +399,7 @@ impl Browser {
                 take(format!("No flow runs by itself: {e}"));
                 Default::default()
             }),
+            None if !own => Default::default(),
             None => {
                 take("Another 9Flow window is open. Sign-ins and schedules work only there.".into());
                 Default::default()
@@ -452,7 +457,7 @@ impl Browser {
             mouse: DevicePoint::zero(),
             modifiers: Modifiers::empty(),
             shots,
-            _profile: profile,
+            profile,
         }
     }
 
@@ -599,6 +604,8 @@ impl Browser {
             // Written before it starts: after a crash midway, a purchase must not start over.
             let mut schedule = self.shell.schedules[&path].clone();
             schedule.last = now;
+            // Its file was deleted or renamed, and trying again every day would only repeat that.
+            schedule.paused = !path.exists();
             let marked = schedule::save(Path::new(""), &path, Some(schedule.clone()));
             self.shell.schedules.insert(path.clone(), schedule);
             let started = marked.and_then(|()| {
@@ -651,7 +658,7 @@ impl Browser {
     }
 
     fn run_flow_from_window(&mut self, flow: Flow, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
-        self.shell.notice = self.run_flow(flow, "you", runtime, proxy).err();
+        self.shell.notice = self.run_flow(flow, YOU, runtime, proxy).err();
     }
 
     fn run_flow(
@@ -695,11 +702,13 @@ impl Browser {
             let id = self.open_agent_tab(spec.name.clone(), url, limits);
             let run = self.new_run();
             let (kit, parts) = (Kit::Flow, Default::default());
-            let (flow_name, attended) = (flow.name.clone(), by != SCHEDULE);
+            let (flow_name, attended) = (flow.name.clone(), by == YOU);
             let job = Job { tab: id, run, flow: flow_name, name: spec.name, kit, attended, first: 0, parts };
             let task = match brain {
                 Some(brain) => runtime.spawn(agent::run(job, brain, proxy.clone())),
-                None => runtime.spawn(agent::run_steps(job, steps.clone(), model.clone(), proxy.clone())),
+                None => {
+                    runtime.spawn(agent::run_steps(job, steps.clone(), flow.plain_report, model.clone(), proxy.clone()))
+                }
             };
             if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
                 agent.run = run;
@@ -883,8 +892,8 @@ impl Browser {
                     Err(e) => format!("Not removed: {e}"),
                 };
             }
-            Cmd::SaveSettings(path, motion, permissions) => {
-                let saved = flow::save_settings(&path, motion, &permissions);
+            Cmd::SaveSettings(path, settings) => {
+                let saved = flow::save_settings(&path, &settings);
                 self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
             }
             Cmd::Say(text) => self.teach(&text, runtime, proxy),
@@ -894,6 +903,10 @@ impl Browser {
                     self.shell.teach.agent_says(format!("Not saved: {e}"));
                 }
                 self.shell.flows = flow::load_dir(Path::new("flows"));
+                // A new flow drops the schedule of an old one at its place.
+                if let (true, Ok(all)) = (self.profile.is_some(), schedule::load(Path::new(""))) {
+                    self.shell.schedules = all;
+                }
             }
             Cmd::Run(flow) => self.run_flow_from_window(flow, runtime, proxy),
             Cmd::Answer(id, yes) => {

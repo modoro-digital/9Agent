@@ -16,6 +16,7 @@
   };
   // The same without today's numbers, such as a price, to know it again another day.
   const around = (e) => hint(e).replace(/\d+/g, "*");
+  //LISTS
   const isSearch = (e) => !secret(e) && (e.type === "search" || e.name === "q" || e.getAttribute("role") === "searchbox" ||
     !!e.closest("[role=search]"));
 
@@ -61,7 +62,13 @@
     const all = [...store.seen.values()].filter((s) => s.name === name && s.e.isConnected && s.e.getBoundingClientRect().width >= 2);
     return all.length > 1 && all[0].e.href && all.every((s) => s.e.href === all[0].e.href) ? [all[0]] : all;
   };
-  if (typeof id === "object") {
+  if (op === "take") return JSON.stringify({ rows: lists.take(id) });
+  if (op === "learn") return JSON.stringify({ rule: lists.learn(id) });
+  if (id && id.by) {
+    const e = lists.pick(id);
+    if (!e || !store.ids.has(e)) return JSON.stringify({ error: "gone" });
+    id = store.ids.get(e);
+  } else if (typeof id === "object") {
     let all = alike(id.label);
     if (id.near) all = all.filter((s) => around(s.e) === id.near);
     if (all.length !== 1) return JSON.stringify({ error: all.length ? "several" : "gone" });
@@ -90,7 +97,7 @@
     Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "method").get.call(e.form));
   const searchForm = e.form && (e.form.getAttribute("role") === "search" || !!e.form.querySelector("[name=q],[type=search]"));
   return JSON.stringify({
-    x, y, id, near: alike(name).length > 1 ? around(e) : null, label: label(e) || name, unnamed: !label(e), link: e.tagName === "A", secret: secret(e),
+    x, y, id, ranks: lists.ranks(e), near: alike(name).length > 1 ? around(e) : null, label: label(e) || name, unnamed: !label(e), link: e.tagName === "A", secret: secret(e),
     editable: e.tagName === "TEXTAREA" || (e.tagName === "INPUT" &&
       /^(text|search|email|url|tel|number|date|time|month|week|datetime-local|password)$/.test(e.type)),
     // Searching changes nothing, so it needs no approval, whichever method the site uses.

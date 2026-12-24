@@ -13,7 +13,7 @@ use servo::{LoadStatus, RenderingContext};
 use crate::agent::Provider;
 use crate::approvals::Approvals;
 use crate::chat::{self, Chat};
-use crate::flow::Flow;
+use crate::flow::{self, Flow, Kind};
 use crate::history;
 use crate::limits::{Access, Permissions};
 use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
@@ -55,7 +55,7 @@ pub enum Cmd {
     Schedule(PathBuf, Option<Schedule>),
     /// The choice of model, for the next start.
     SaveModel,
-    SaveSettings(PathBuf, Motion, Permissions),
+    SaveSettings(PathBuf, flow::Settings),
     #[cfg(target_os = "macos")]
     SaveKey,
     #[cfg(target_os = "macos")]
@@ -286,6 +286,14 @@ fn asking(ui: &mut Ui, permissions: &mut Permissions, approvals: &mut Approvals)
     before != permissions.access
 }
 
+/// Returns whether it changed.
+fn plain_report(ui: &mut Ui, flow: &mut Flow) -> bool {
+    let reads = flow.steps.iter().any(|s| s.kind == Kind::Read);
+    let about = "Puts the values it read into a table, with their sources, and uses no tokens for it. The AI still writes \
+                 the report when a step read whole texts.";
+    reads && ui.checkbox(&mut flow.plain_report, "Report as plain tables, without AI").on_hover_text(about).changed()
+}
+
 /// A schedule being filled in.
 #[derive(Clone)]
 struct Draft {
@@ -453,10 +461,11 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     }
                     let approvals = flow.approvals.clone();
                     if schedule(ui, path, flow, shell.schedules.get(&file), &mut shell.cmds)
+                        | plain_report(ui, flow)
                         | motion(ui, path, &mut flow.motion)
                         | permissions(ui, path, &mut flow.permissions, &mut flow.approvals)
                     {
-                        shell.cmds.push(Cmd::SaveSettings(path.clone(), flow.motion, flow.permissions.clone()));
+                        shell.cmds.push(Cmd::SaveSettings(path.clone(), flow.settings()));
                     }
                     if approvals != flow.approvals {
                         shell.cmds.push(Cmd::SaveApprovals(path.clone(), flow.approvals.clone()));

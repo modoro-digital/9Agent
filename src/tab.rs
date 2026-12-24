@@ -25,6 +25,7 @@ use crate::limits::{self, Access};
 use crate::motion::Motion;
 
 const PAGE_JS: &str = include_str!("page.js");
+const LISTS_JS: &str = include_str!("lists.js");
 /// Pages often start loading a moment after a click, so "loaded" is not trusted before this.
 const SETTLE_MIN: Duration = Duration::from_millis(900);
 const SETTLE_MAX: Duration = Duration::from_secs(20);
@@ -150,11 +151,27 @@ enum Phase {
     Locate,
     Select,
     Snapshot,
-    RetrySnapshot { at: Instant },
-    Glide { from: DevicePoint, to: DevicePoint, start: Instant, time: Duration },
-    Press { until: Instant },
-    Typing { next: usize, at: Instant },
-    Settle { since: Instant },
+    /// Reading fields, or learning where they are.
+    List,
+    RetrySnapshot {
+        at: Instant,
+    },
+    Glide {
+        from: DevicePoint,
+        to: DevicePoint,
+        start: Instant,
+        time: Duration,
+    },
+    Press {
+        until: Instant,
+    },
+    Typing {
+        next: usize,
+        at: Instant,
+    },
+    Settle {
+        since: Instant,
+    },
     Hold,
 }
 
@@ -263,6 +280,8 @@ impl Tab {
             Action::Type { .. } => "Looks for a field to type in".into(),
             Action::Scroll { down } => format!("Scrolls {}", if *down { "down" } else { "up" }),
             Action::Ask(request) => format!("Asks you: {request}"),
+            Action::Take(_) => "Reads the fields".into(),
+            Action::Learn(_) => "Looks for the fields it read".into(),
         });
         let step = |tool: &str, input| ScriptStep { tool: tool.into(), input: object(input), ..Default::default() };
         match &action {
@@ -276,6 +295,7 @@ impl Tab {
         }
         let phase = match &action {
             Action::Read { .. } => Phase::Settle { since: now },
+            Action::Take(_) | Action::Learn(_) => Phase::List,
             Action::Click(_) | Action::Type { .. } => Phase::Locate,
             Action::Navigate(url) => {
                 self.webview.load(url.clone());
@@ -295,11 +315,16 @@ impl Tab {
                 Phase::Hold
             }
         };
-        let locate = matches!(phase, Phase::Locate);
+        let first = match (&phase, &action) {
+            (Phase::Locate, _) => Some("locate"),
+            (_, Action::Take(_)) => Some("take"),
+            (_, Action::Learn(_)) => Some("learn"),
+            _ => None,
+        };
         self.job =
             Some(Job { action, reply, phase, asked: now, allowed: None, arrived: None, moves: 0, pressed: None });
-        if locate {
-            self.ask_page("locate", proxy);
+        if let Some(op) = first {
+            self.ask_page(op, proxy);
         }
     }
 
@@ -358,7 +383,7 @@ impl Tab {
         let Some(job) = &mut self.job else { return };
         match &mut job.phase {
             Phase::Hold => {}
-            Phase::Locate | Phase::Select | Phase::Snapshot => {
+            Phase::Locate | Phase::Select | Phase::Snapshot | Phase::List => {
                 if now - job.asked > SCRIPT_MAX {
                     self.finish(Err("The page did not respond.".into()));
                 }
@@ -468,6 +493,10 @@ impl Tab {
         match job.phase {
             Phase::Locate => self.located(&page),
             Phase::Select => job.phase = Phase::Typing { next: 0, at: Instant::now() },
+            Phase::List => {
+                let part = if matches!(job.action, Action::Learn(_)) { "rule" } else { "rows" };
+                self.finish(Ok(page[part].to_string()));
+            }
             Phase::Snapshot if page["captcha"] == true => {
                 job.phase = Phase::Hold;
                 self.log("Stopped at a CAPTCHA".into());
@@ -497,9 +526,9 @@ impl Tab {
         }
         let Some(job) = &mut self.job else { return };
         if let Action::Click(target) | Action::Type { target, .. } = &mut job.action
-            && let Target::Named { label: wanted, .. } = &*target
+            && !matches!(target, Target::Id(_))
         {
-            if *wanted != label {
+            if matches!(target, Target::Named { label: wanted, .. } if *wanted != label) {
                 return self.finish(Err("That element is not on the page now. Call read_page.".into()));
             }
             // From here on it is this very element, even if the page grows another with the same words.
@@ -554,6 +583,8 @@ impl Tab {
                     tool: tool.into(),
                     label: Some(label),
                     near,
+                    // The page can forge these, but only to choose another of its own elements, as it could anyway.
+                    ranks: serde_json::from_value(page["ranks"].clone()).unwrap_or_default(),
                     once,
                     input,
                     ..Default::default()
@@ -617,16 +648,22 @@ impl Tab {
                 match target {
                     Target::Id(id) => json!(id),
                     Target::Named { label, near } => json!({"label": label, "near": near}),
+                    Target::Ranked(rank) => json!(rank),
                 },
                 0,
             ),
             Some(Action::Read { offset }) => (json!(0), *offset),
+            Some(Action::Take(take)) => (json!(take), 0),
+            Some(Action::Learn(rows)) => (rows.clone(), 0),
             _ => (json!(0), 0),
         };
         self.script_no += 1;
         let first = self.next_ref;
+        // Only where it is needed, since it goes into the page with every request.
+        let lists = if self.recorded.is_some() { LISTS_JS } else { "const lists = { ranks: () => [] };" };
+        let script = PAGE_JS.replace("//LISTS", lists);
         let (tab, no, proxy) = (self.id, self.script_no, proxy.clone());
-        self.webview.evaluate_javascript(format!("({PAGE_JS})('{op}',{id},{offset},{first})"), move |result| {
+        self.webview.evaluate_javascript(format!("({script})('{op}',{id},{offset},{first})"), move |result| {
             let result = match result {
                 Ok(JSValue::String(text)) => Ok(text),
                 _ => Err("The page could not run the request.".into()),

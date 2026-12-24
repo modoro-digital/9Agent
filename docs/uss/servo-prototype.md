@@ -133,3 +133,14 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Not tested: a computer that really slept (only the clock logic, in unit tests), a schedule over several days, the
     macOS notification, and closing the window while something is scheduled.
   - The second run took 13 s instead of 4 while the window was covered, because macOS slows hidden windows down.
+- 2026-12-24: Eighth review. A 9Flow that an outside agent starts runs no schedules and has no sign-ins; only runs the
+  person starts teach steps with consequences; a new flow drops the schedule of an old one at its place.
+- 2026-12-24: Fewer tokens on later runs (`lists.js`, `replay.rs`). A step can keep a rule (first, last, lowest, highest) and
+  the places of the fields it reads. Both are kept only if they gave back what the model chose or read on that page.
+  - Test shop, tokens in: 25,782 on the first run, 13,089 on the second, which learns the fields, then 4,365 with a report
+    written by AI and 0 with plain tables. Time: 24, 27, 12 and 3 s. Prices had changed in between, and the
+    values were right.
+  - books.toscrape.com, 11 books and the cheapest one's page: 66,875, 16,688, then 4,861. Hacker News: 36,229, 36,006,
+    27,332, because no simple rule finds a story's comments there, so the AI still opens them.
+  - About 4,000 of the 4,365 tokens are what Codex sends with every call.
+  - A rule can still be wrong in a way that one page does not show, for example if a list later mixes in adverts.

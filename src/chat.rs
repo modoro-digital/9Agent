@@ -293,6 +293,7 @@ fn step(ui: &mut Ui, ix: usize, taught: &Taught, fixing: bool, busy: bool) -> Op
         let how = match taught.step.decide {
             _ if taught.step.kind == Kind::Report => "The AI writes this on every run",
             Some(false) => "Repeated from memory, without AI",
+            _ if taught.step.choose.is_some() => "Chosen by a rule on every run, without AI if the page allows it",
             _ => "The AI decides on every run",
         };
         ui.label(RichText::new(how).size(12.).color(MUTED));

@@ -5,6 +5,7 @@
 //!
 //! Left out on purpose, for now: steps that split or run in parallel.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,9 @@ pub struct Flow {
     pub motion: Motion,
     #[serde(default)]
     pub permissions: Permissions,
+    /// Writes the report as plain tables, without a model, when every step read only fields.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_report: bool,
     /// What runs. For a flow of steps, `parse` fills this in from them.
     #[serde(rename = "agent", default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentSpec>,
@@ -87,6 +91,12 @@ pub struct Step {
     /// Not said means that nobody knows yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decide: Option<bool>,
+    /// How to choose on the day without a model: "first", "last", "lowest" or "highest".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choose: Option<String>,
+    /// What a `read` step takes from the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take: Option<Take>,
     /// What was done when this last worked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub done: Vec<ScriptStep>,
@@ -99,7 +109,24 @@ impl Step {
             Kind::Report => false,
             Kind::Ask => true,
             Kind::Read => self.decide == Some(false),
-            Kind::Open | Kind::Do | Kind::Fill => self.decide == Some(false) && !self.done.is_empty(),
+            Kind::Open | Kind::Do | Kind::Fill if self.done.is_empty() => false,
+            Kind::Open | Kind::Do | Kind::Fill => self.decide == Some(false) || self.chooses(),
+        }
+    }
+
+    /// Whether it ends by choosing from a list, by a rule that is known.
+    fn chooses(&self) -> bool {
+        self.choose.is_some() && self.done.last().is_some_and(|d| d.rank.is_some())
+    }
+
+    /// Turns what was done into the rule the step stands for, if one gives the same result.
+    pub fn settle(&mut self) {
+        let last = self.done.len().saturating_sub(1);
+        for (ix, done) in self.done.iter_mut().enumerate() {
+            let ranks = std::mem::take(&mut done.ranks);
+            if ix == last && self.choose.is_some() {
+                done.rank = ranks.into_iter().find(|r| Some(&r.by) == self.choose.as_ref()).or(done.rank.take());
+            }
         }
     }
 
@@ -141,6 +168,46 @@ pub struct AgentSpec {
     pub script: Vec<ScriptStep>,
 }
 
+/// The fields to read, by their place in the page. See `lists.js`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Take {
+    /// Selects the items of a list. Empty means that no fields were found, so the whole text counts.
+    pub list: String,
+    pub fields: BTreeMap<String, Field>,
+    /// Only the first so many.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// The person wants some of these rows, by a rule that only a model can follow.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Field {
+    pub at: String,
+    /// Words that always stand before and after the value.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub before: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub after: String,
+}
+
+/// One item of a list, by a rule instead of its words.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rank {
+    pub list: String,
+    /// What to click in the item. Empty for the item itself.
+    #[serde(default)]
+    pub link: String,
+    pub by: String,
+    /// The number that is compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptStep {
@@ -151,6 +218,12 @@ pub struct ScriptStep {
     /// The words around it, if other elements had the same label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near: Option<String>,
+    /// Chooses the element on the day, instead of its label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<Rank>,
+    /// Every rule that would have chosen the same element, until the step says which one was meant.
+    #[serde(skip)]
+    pub ranks: Vec<Rank>,
     /// The site and path it led to, with `*` for the parts that hold a number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lands: Option<String>,
@@ -209,8 +282,9 @@ pub fn save(flow: &Flow, dir: &Path, old: Option<&Path>) -> Result<PathBuf, Stri
         return std::fs::write(old, text).map(|()| old.to_owned()).map_err(|e| e.to_string());
     }
     let path = write_new(dir, &flow.name, "toml", &text)?;
-    if let Err(e) = crate::approvals::forget(Path::new(""), &path) {
-        // Better no flow than one with somebody else's approvals.
+    let home = Path::new("");
+    if let Err(e) = crate::approvals::forget(home, &path).and_then(|()| crate::schedule::forget(home, &path)) {
+        // Better no flow than one with another one's approvals or schedule.
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
@@ -236,12 +310,27 @@ pub fn write_new(dir: &Path, name: &str, ext: &str, text: &str) -> Result<PathBu
 }
 
 /// Writes only these settings, so the person's comments and layout stay as they are.
-pub fn save_settings(path: &Path, motion: Motion, permissions: &Permissions) -> Result<(), String> {
+pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    std::fs::write(path, with_settings(&text, motion, permissions)?).map_err(|e| e.to_string())
+    std::fs::write(path, with_settings(&text, settings)?).map_err(|e| e.to_string())
 }
 
-fn with_settings(text: &str, motion: Motion, permissions: &Permissions) -> Result<String, String> {
+/// What the person sets in the panel and the flow file keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub motion: Motion,
+    pub permissions: Permissions,
+    pub plain_report: bool,
+}
+
+impl Flow {
+    pub fn settings(&self) -> Settings {
+        Settings { motion: self.motion, permissions: self.permissions.clone(), plain_report: self.plain_report }
+    }
+}
+
+fn with_settings(text: &str, settings: &Settings) -> Result<String, String> {
+    let Settings { motion, permissions, plain_report } = settings;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut table = toml_edit::InlineTable::new();
     table.insert("style", motion.style.name().into());
@@ -253,6 +342,9 @@ fn with_settings(text: &str, motion: Motion, permissions: &Permissions) -> Resul
     table.insert("sites", permissions.sites.iter().map(String::as_str).collect::<toml_edit::Array>().into());
     if *permissions != Permissions::default() || doc.contains_key("permissions") {
         doc["permissions"] = toml_edit::value(table);
+    }
+    if *plain_report || doc.contains_key("plain_report") {
+        doc["plain_report"] = toml_edit::value(*plain_report);
     }
     let text = doc.to_string();
     // A setting that would make the flow unusable is not saved.
@@ -271,22 +363,35 @@ fn with_learned(text: &str, at: usize, step: &Step) -> Result<String, String> {
     struct Learned<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         decide: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        choose: Option<&'a str>,
         done: &'a [ScriptStep],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        take: Option<&'a Take>,
     }
     let now = parse(text)?;
     let same = |s: &Step| (s.kind, &s.prompt, &s.notes, &s.name) == (step.kind, &step.prompt, &step.notes, &step.name);
     if !now.steps.get(at).is_some_and(same) {
         return Err("the step was changed meanwhile".into());
     }
-    let learned = toml::to_string(&Learned { decide: step.decide, done: &step.done }).map_err(|e| e.to_string())?;
+    let Step { decide, choose, done, take, .. } = step;
+    let learned = Learned { decide: *decide, choose: choose.as_deref(), done, take: take.as_ref() };
+    let learned = toml::to_string(&learned).map_err(|e| e.to_string())?;
     let mut learned: toml_edit::DocumentMut = learned.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let steps = doc.get_mut("step").and_then(|s| s.as_array_of_tables_mut());
     let table = steps.and_then(|s| s.get_mut(at)).ok_or("its steps are not written as [[step]]")?;
-    if let Some(decide) = learned.remove("decide") {
-        table["decide"] = decide;
+    for key in ["decide", "choose", "done", "take"] {
+        table.remove(key);
     }
-    table.remove("done");
+    for key in ["decide", "choose"] {
+        if let Some(value) = learned.remove(key) {
+            table[key] = value;
+        }
+    }
+    if let Some(take) = learned.remove("take").and_then(|t| t.into_table().ok()) {
+        table["take"] = toml_edit::value(take.into_inline_table());
+    }
     // Written on one line, since tables inside a step would have to stand in a certain order in the file.
     if let Some(done) = learned.remove("done").and_then(|d| d.into_array_of_tables().ok()) {
         table["done"] = toml_edit::value(done.into_array());
@@ -346,9 +451,14 @@ mod tests {
         let agent = "[[agent]]\nname = 'a' # mine\nstart = 'https://a.com'\nsteps = ['x']\n";
         let motion = Motion { style: Style::Fast, speed: 1.2 };
         for before in ["", "motion = { speed = 3 }\n", "[motion]\nstyle = 'natural'\n"] {
-            let text = with_settings(&format!("# Note\nname = 'x'\n{before}\n{agent}"), motion, &permissions).unwrap();
+            let text = with_settings(
+                &format!("# Note\nname = 'x'\n{before}\n{agent}"),
+                &Settings { motion, permissions: permissions.clone(), plain_report: true },
+            )
+            .unwrap();
             let flow = parse(&text).unwrap();
             assert_eq!((flow.motion, flow.permissions), (motion, permissions.clone()), "{text}");
+            assert!(flow.plain_report);
             assert!(text.starts_with("# Note\nname = 'x'\n") && text.ends_with(agent), "{text}");
         }
         assert!(parse(&format!("name = 'x'\nmotion = {{ speed = 0 }}\n{agent}")).is_err());
