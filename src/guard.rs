@@ -21,12 +21,21 @@ const HEAD_MAX: usize = 8 * 1024;
 const CONNECT_MAX: Duration = Duration::from_secs(10);
 
 /// `host:port` of the places that may be private: those the person opened, and local sites an agent was given.
-/// The value is whether one really led to a private address.
+/// The value is whether it led to a private address the first time. A name that was public then stays public, so that
+/// its owner cannot point it at this computer later.
 #[derive(Clone, Default)]
-pub struct Opened(Arc<Mutex<HashMap<String, bool>>>);
+pub struct Opened(Arc<Mutex<HashMap<String, Option<bool>>>>);
 
 impl Opened {
     pub fn add(&self, url: &Url) {
+        if let Some(place) = place(url) {
+            // Opening it again is a new decision.
+            self.0.lock().expect("never held across a panic").insert(place, None);
+        }
+    }
+
+    /// For what was not typed anew, so the first answer stands.
+    pub fn add_new(&self, url: &Url) {
         if let Some(place) = place(url) {
             self.0.lock().expect("never held across a panic").entry(place).or_default();
         }
@@ -35,13 +44,14 @@ impl Opened {
     /// Whether `url` is on a private site the person opened. Such a page may use other private places, as an app on
     /// this computer uses its server; a page from the internet may not.
     pub fn is_private_site(&self, url: &Url) -> bool {
-        place(url).is_some_and(|p| self.0.lock().expect("never held across a panic").get(&p) == Some(&true))
+        place(url).is_some_and(|p| self.0.lock().expect("never held across a panic").get(&p) == Some(&Some(true)))
     }
 
-    /// Whether a place that turned out to be private was opened.
-    fn allows_private(&self, place: &str) -> bool {
+    /// Whether `place` may be connected to at an address that is private or not.
+    fn allows(&self, place: &str, private: bool) -> bool {
         let mut all = self.0.lock().expect("never held across a panic");
-        all.get_mut(place).map(|private| *private = true).is_some()
+        let known = all.get_mut(place).map(|first| *first.get_or_insert(private));
+        !private || known == Some(true)
     }
 }
 
@@ -112,7 +122,7 @@ async fn connect(place: &str, opened: &Opened) -> Result<TcpStream, &'static str
     let mut answer = "502 Bad Gateway";
     // Connects to the very address that was checked, so a second lookup cannot give another one.
     for address in found {
-        if is_private(address.ip()) && !opened.allows_private(place) {
+        if !opened.allows(place, is_private(address.ip())) {
             eprintln!("blocked {place}: it leads to the local or private address {}", address.ip());
             answer = "403 Forbidden";
             continue;
@@ -155,6 +165,9 @@ mod tests {
             assert_eq!(ask("localhost").await, "HTTP/1.1 200");
             assert!(opened.is_private_site(&url));
             assert_eq!(ask("127.0.0.1").await, "HTTP/1.1 403", "another name for it was not opened");
+
+            opened.add(&Url::parse("https://a.com/").unwrap());
+            assert!(opened.allows("a.com:443", false) && !opened.allows("a.com:443", true), "it moved here later");
         });
     }
 }

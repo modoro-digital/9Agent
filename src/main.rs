@@ -4,7 +4,8 @@
 //! tab.rs    one page + one agent's cursor and current action
 //! agent.rs  model loop        flow.rs  flow files       ui.rs  toolbar and agent panel
 //! codex.rs  GPT through the Codex CLI
-//! teach.rs  learning a flow from chat   chat.rs  the chat window and bubble
+//! teach.rs  learning a flow from chat   replay.rs repeating it without a model
+//! chat.rs  the chat window and bubble
 //! keychain.rs the saved API key (macOS)
 //! motion.rs how the cursor moves and types
 //! approvals.rs steps the person allowed ahead
@@ -26,6 +27,7 @@ mod keychain;
 mod limits;
 mod mcp;
 mod motion;
+mod replay;
 mod tab;
 mod teach;
 mod ui;

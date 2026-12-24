@@ -2,7 +2,7 @@
 //! the person corrects what is wrong, and the result is saved as a flow.
 //!
 //! Each step keeps both the intent in words and what was done, so a later run can find its way when a page changes.
-//! Left out on purpose: replaying the recorded actions without a model. For now they only guide it.
+//! Running what was learned is in `replay.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -45,6 +45,7 @@ pub enum Change {
         kind: Kind,
         name: String,
         prompt: String,
+        decide: bool,
     },
     /// Saves the person's own message. The model reads websites, so its wording must not pass for theirs.
     Correct {
@@ -161,15 +162,24 @@ impl Teach {
         let len = self.steps.len();
         let known = |n: usize| (1..=len).contains(&n).then(|| n - 1);
         match change {
-            Change::Begin { number, kind, name, prompt } => {
+            Change::Begin { number, kind, name, prompt, decide } => {
                 self.end_step();
                 if let Some(ix) = known(number) {
                     // The person's wording stays; only what was done is new.
                     self.steps[ix].status = Status::Now;
                     self.steps[ix].step.done.clear();
+                    self.steps[ix].step.decide = Some(decide);
                 } else if number == len + 1 {
                     self.next_id += 1;
-                    let step = Step { kind, name, prompt, notes: String::new(), url: None, done: vec![] };
+                    let step = Step {
+                        kind,
+                        name,
+                        prompt,
+                        notes: String::new(),
+                        url: None,
+                        decide: Some(decide),
+                        done: vec![],
+                    };
                     self.steps.push(Taught { id: self.next_id, step, status: Status::Now });
                     self.log.push(Line::Step(self.next_id));
                 } else {
@@ -238,6 +248,7 @@ impl Teach {
             prompt: format!("Open {start}"),
             notes: String::new(),
             url: Some(start.to_string()),
+            decide: None,
             done: vec![],
         };
         let steps = std::iter::once(open).chain(self.steps.iter().map(|s| s.step.clone())).collect();
@@ -270,11 +281,11 @@ mod tests {
     use super::*;
 
     fn begin(number: usize, prompt: &str) -> Change {
-        Change::Begin { number, kind: Kind::Do, name: format!("Step {number}"), prompt: prompt.into() }
+        Change::Begin { number, kind: Kind::Do, name: format!("Step {number}"), prompt: prompt.into(), decide: false }
     }
 
     fn click(label: &str) -> ScriptStep {
-        ScriptStep { tool: "click".into(), label: Some(label.into()), input: Default::default() }
+        ScriptStep { tool: "click".into(), label: Some(label.into()), ..Default::default() }
     }
 
     fn lesson() -> Teach {

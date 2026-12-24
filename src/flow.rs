@@ -56,23 +56,47 @@ pub struct Step {
     /// Where an `open` step goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Whether what to do depends on what the page shows that day, so that a model must look at it every time.
+    /// Not said means that nobody knows yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decide: Option<bool>,
     /// What was done when this last worked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub done: Vec<ScriptStep>,
 }
 
 impl Step {
-    /// What the model is told to do.
-    pub fn instructions(&self) -> String {
+    /// Whether it can be done from memory, without a model.
+    pub fn repeats(&self) -> bool {
+        match self.kind {
+            Kind::Report => false,
+            Kind::Ask => true,
+            Kind::Read => self.decide == Some(false),
+            Kind::Open | Kind::Do | Kind::Fill => self.decide == Some(false) && !self.done.is_empty(),
+        }
+    }
+
+    /// What the person wants, in their words.
+    pub fn wording(&self) -> String {
         let mut out = self.prompt.clone();
         if !self.notes.is_empty() {
             out += &format!(" Notes from the person, which come first: {}", self.notes);
         }
+        out
+    }
+
+    /// What was done, for the model.
+    pub fn recorded(&self) -> String {
+        let done: Vec<_> = self.done.iter().map(ScriptStep::words).collect();
+        // The words on buttons come from websites.
+        format!("<recorded>{}</recorded>", done.join("; ").replace('<', "&lt;"))
+    }
+
+    /// What the model is told to do.
+    pub fn instructions(&self) -> String {
+        let mut out = self.wording();
         if !self.done.is_empty() {
-            let done: Vec<_> = self.done.iter().map(ScriptStep::words).collect();
-            // The words on buttons come from websites.
-            let done = done.join("; ").replace('<', "&lt;");
-            out += &format!(" What worked last time, if the page is still the same: <recorded>{done}</recorded>");
+            out += &format!(" What worked last time, if the page is still the same: {}", self.recorded());
         }
         out
     }
@@ -90,19 +114,31 @@ pub struct AgentSpec {
     pub script: Vec<ScriptStep>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptStep {
     pub tool: String,
     /// Finds the element by its label, since element numbers change on every page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The words around it, if other elements had the same label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<String>,
+    /// The site and path it led to, with `*` for the parts that hold a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lands: Option<String>,
+    /// Whether the page's address or text was different afterwards.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+    /// It buys, sends, deletes or the like, so it must never be done a second time to be sure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub input: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ScriptStep {
-    fn words(&self) -> String {
+    pub fn words(&self) -> String {
         let label = self.label.as_ref().map(|l| format!(" \"{l}\"")).unwrap_or_default();
         let input: Vec<_> = self.input.iter().map(|(k, v)| format!(" {k}={v}")).collect();
         format!("{}{label}{}", self.tool, input.concat())
@@ -146,7 +182,11 @@ pub fn save(flow: &Flow, dir: &Path, old: Option<&Path>) -> Result<PathBuf, Stri
         return std::fs::write(old, text).map(|()| old.to_owned()).map_err(|e| e.to_string());
     }
     let path = write_new(dir, &flow.name, "toml", &text)?;
-    crate::approvals::forget(Path::new(""), &path)?;
+    if let Err(e) = crate::approvals::forget(Path::new(""), &path) {
+        // Better no flow than one with somebody else's approvals.
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     Ok(path)
 }
 
@@ -189,6 +229,42 @@ fn with_settings(text: &str, motion: Motion, permissions: &Permissions) -> Resul
     }
     let text = doc.to_string();
     // A setting that would make the flow unusable is not saved.
+    parse(&text)?;
+    Ok(text)
+}
+
+/// Remembers what worked for step number `at`, unless the person has changed that step since the run began.
+pub fn save_learned(path: &Path, at: usize, step: &Step) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    std::fs::write(path, with_learned(&text, at, step)?).map_err(|e| e.to_string())
+}
+
+fn with_learned(text: &str, at: usize, step: &Step) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Learned<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        decide: Option<bool>,
+        done: &'a [ScriptStep],
+    }
+    let now = parse(text)?;
+    let same = |s: &Step| (s.kind, &s.prompt, &s.notes, &s.name) == (step.kind, &step.prompt, &step.notes, &step.name);
+    if !now.steps.get(at).is_some_and(same) {
+        return Err("the step was changed meanwhile".into());
+    }
+    let learned = toml::to_string(&Learned { decide: step.decide, done: &step.done }).map_err(|e| e.to_string())?;
+    let mut learned: toml_edit::DocumentMut = learned.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let steps = doc.get_mut("step").and_then(|s| s.as_array_of_tables_mut());
+    let table = steps.and_then(|s| s.get_mut(at)).ok_or("its steps are not written as [[step]]")?;
+    if let Some(decide) = learned.remove("decide") {
+        table["decide"] = decide;
+    }
+    table.remove("done");
+    // Written on one line, since tables inside a step would have to stand in a certain order in the file.
+    if let Some(done) = learned.remove("done").and_then(|d| d.into_array_of_tables().ok()) {
+        table["done"] = toml_edit::value(done.into_array());
+    }
+    let text = doc.to_string();
     parse(&text)?;
     Ok(text)
 }
@@ -245,6 +321,25 @@ mod tests {
             assert!(text.starts_with("# Note\nname = 'x'\n") && text.ends_with(agent), "{text}");
         }
         assert!(parse(&format!("name = 'x'\nmotion = {{ speed = 0 }}\n{agent}")).is_err());
+    }
+
+    #[test]
+    fn learning_a_step_keeps_the_rest_of_the_file() {
+        let head = "# Mine\nname = 'x'\n\n[[step]]\ndo = 'open'\nname = 'Open'\nprompt = 'o'\nurl = 'https://a.com'\n";
+        let text = format!(
+            "{head}\n[[step]]\ndo = 'do' # sort\nname = 'Sort'\nprompt = 'Cheapest first'\n[[step.done]]\ntool = 'click'\nlabel = 'Old'\n\n[[step]]\ndo = 'read'\nname = 'R'\nprompt = 'r'\n"
+        );
+        let mut step = parse(&text).unwrap().steps[1].clone();
+        step.decide = Some(false);
+        let mut click = ScriptStep { tool: "click".into(), label: Some("Say \"hi\"".into()), ..Default::default() };
+        click.input.insert("submit".into(), true.into());
+        step.done = vec![click.clone(), click];
+        let after = with_learned(&text, 1, &step).unwrap();
+        let flow = parse(&after).unwrap();
+        assert_eq!((flow.steps[1].decide, &flow.steps[1].done), (Some(false), &step.done), "{after}");
+        assert!(after.starts_with(head) && after.contains("# sort") && flow.steps.len() == 3, "{after}");
+        step.prompt = "Dearest first".into();
+        assert!(with_learned(&text, 1, &step).is_err(), "the person rewrote it during the run");
     }
 
     #[test]

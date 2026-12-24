@@ -96,8 +96,7 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   applied, saved, and used again when the saved flow ran. It also worked on a Wikipedia article. A temporary test
   build sent mouse events through the window's own input code: the bubble opens, drags and snaps, clicks on the chat do
   not reach the page, and Allow once, Don't allow and Stop work. Stop ended Codex. Typing by hand was not tested.
-- Known gaps in teaching: recorded actions guide the model but are not replayed without it, and removing a step does not
-  show the later steps again.
+- Known gap in teaching: removing a step does not show the later steps again.
 - 2026-12-24: Fourth review. A correction is saved in the person's own words, never the model's; earlier chat goes to the
   model as JSON, so quoted website text cannot pose as the person; messages from a run that has ended are dropped, so a
   stopped agent cannot act in a tab that is the person's again. The person sees each step's wording before saving.
@@ -108,3 +107,17 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   depending on the choice; "Always in this Flow" was pressed and the next run did not ask.
 - 2026-12-24: Direction from the owner: turn manual steps into automatic and accurate ones, with fewer tokens on later
   runs; run on a schedule; send reports onward, for example through Composio; package flows to give away.
+- 2026-12-24: Fifth and sixth review. A public name never counts as a private site, not even the start page of a flow or an
+  address the person opened before it moved here; NO_PROXY no longer leads around the guard; a page from the internet
+  cannot reach a private place the person opened; a new flow never inherits approvals. In the running browser an agent's
+  redirect to this computer and a public name that leads here were both refused, and a local page still got its own data.
+- 2026-12-24: Repeating without a model (`replay.rs`), on a test shop whose prices and buttons change by day, on GPT:
+  - First run, all by AI: 23 s, 7 calls, 26,379 tokens in. Later runs of the same flow, which opens the cheapest item and
+    writes a report: 24 to 29 s, 3 calls, about 18,700 tokens in. When prices changed it opened the new cheapest item.
+    When the sort button was renamed, that step alone went to the AI (6 calls, 38,344 tokens) and the next run was back at 3.
+  - A flow with only fixed steps (sort, add to cart, order): 4 s, 0 tokens. When the order page hung, the run
+    stopped with an explanation and the server saw one order.
+  - Most of the tokens were Codex's own instructions for coding, so 9Agent now leaves those out. Before that, the same
+    3 calls took 49,862 tokens in. The person's own `~/.codex/AGENTS.md` still goes along; Codex has no switch for it.
+  - Not covered: `[[agent]]` flows, such as the bar flow, still use the AI for every step. A run that ends early on GPT
+    shows the number of calls but not the tokens. Only tested on a test shop, not yet over real days on real sites.

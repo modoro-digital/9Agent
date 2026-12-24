@@ -62,10 +62,9 @@ pub fn save(home: &Path, flow: &Path, approvals: &Approvals) -> Result<(), Strin
 
 /// For a new flow at a place where another one was: it must not inherit that one's approvals.
 pub fn forget(home: &Path, flow: &Path) -> Result<(), String> {
-    if load(home, flow) == Approvals::default() {
-        return Ok(());
-    }
-    save(home, flow, &Approvals::default())
+    // Unlike `load`, a file that cannot be read is an error here: it may still hold them.
+    let known = read(home).map_err(|e| format!("{FILE}: {e}"))?.contains_key(&key(flow)?);
+    if known { save(home, flow, &Approvals::default()) } else { Ok(()) }
 }
 
 fn key(flow: &Path) -> Result<PathBuf, String> {
@@ -106,6 +105,7 @@ mod tests {
         std::fs::write(home.join(FILE), "broken").unwrap();
         assert_eq!(load(&home, &b), Approvals::default(), "a broken file grants nothing");
         assert!(save(&home, &a, &Approvals::default()).is_err(), "and is not overwritten");
+        assert!(forget(&home, &a).is_err());
         std::fs::remove_dir_all(home).unwrap();
     }
 }

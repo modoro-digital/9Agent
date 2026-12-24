@@ -408,7 +408,8 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                         State::Working => drop(ui.colored_label(MUTED, "Working")),
                         State::Stopped => drop(ui.colored_label(MUTED, "Stopped")),
                         State::Failed(e) => drop(ui.colored_label(BAD, e)),
-                        State::Done(path) => {
+                        State::Done(None) => drop(ui.colored_label(GOOD, "Done")),
+                        State::Done(Some(path)) => {
                             ui.colored_label(GOOD, "Report saved");
                             if ui.button("Open report").clicked() {
                                 shell.cmds.push(Cmd::OpenReport(path.clone()));
@@ -424,6 +425,9 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                             ui.colored_label(WARN, request);
                             approval(ui, tab, &mut shell.cmds);
                         }
+                    }
+                    if let Some(cost) = &agent.cost {
+                        ui.label(RichText::new(cost).size(12.));
                     }
                     for line in agent.log.iter().rev().take(5).rev() {
                         ui.label(RichText::new(short(line, 90)).size(12.).color(MUTED));

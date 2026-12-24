@@ -14,6 +14,8 @@
     const text = near ? clean(near.innerText, 60) : "";
     return text ? `no name, near: ${text}` : "";
   };
+  // The same without today's numbers, such as a price, to know it again another day.
+  const around = (e) => hint(e).replace(/\d+/g, "*");
   const isSearch = (e) => !secret(e) && (e.type === "search" || e.name === "q" || e.getAttribute("role") === "searchbox" ||
     !!e.closest("[role=search]"));
 
@@ -54,6 +56,17 @@
     });
   }
 
+  // Of elements with the same words, those a click could go to. The same link twice, as picture and title, is one.
+  const alike = (name) => {
+    const all = [...store.seen.values()].filter((s) => s.name === name && s.e.isConnected && s.e.getBoundingClientRect().width >= 2);
+    return all.length > 1 && all[0].e.href && all.every((s) => s.e.href === all[0].e.href) ? [all[0]] : all;
+  };
+  if (typeof id === "object") {
+    let all = alike(id.label);
+    if (id.near) all = all.filter((s) => around(s.e) === id.near);
+    if (all.length !== 1) return JSON.stringify({ error: all.length ? "several" : "gone" });
+    id = store.ids.get(all[0].e);
+  }
   const { e, name } = store.seen.get(id) || {};
   if (!e || !e.isConnected) return JSON.stringify({ error: "gone" });
   // Sites reuse a button for something else, so its words must still be the ones the agent read.
@@ -77,7 +90,7 @@
     Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "method").get.call(e.form));
   const searchForm = e.form && (e.form.getAttribute("role") === "search" || !!e.form.querySelector("[name=q],[type=search]"));
   return JSON.stringify({
-    x, y, label: label(e) || name, unnamed: !label(e), link: e.tagName === "A", secret: secret(e),
+    x, y, id, near: alike(name).length > 1 ? around(e) : null, label: label(e) || name, unnamed: !label(e), link: e.tagName === "A", secret: secret(e),
     editable: e.tagName === "TEXTAREA" || (e.tagName === "INPUT" &&
       /^(text|search|email|url|tel|number|date|time|month|week|datetime-local|password)$/.test(e.type)),
     // Searching changes nothing, so it needs no approval, whichever method the site uses.

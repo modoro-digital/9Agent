@@ -10,7 +10,7 @@ use egui::{
 };
 use servo::RenderingContext;
 
-use crate::flow::Flow;
+use crate::flow::{Flow, Kind};
 use crate::tab::{State, Tab};
 use crate::teach::{Line, Status, Taught, Teach};
 use crate::ui::{BG, BLUE, Cmd, GOOD, MUTED, PANEL, RAISED, Shell, TEXT, VIOLET, WARN, approval, short};
@@ -290,6 +290,12 @@ fn step(ui: &mut Ui, ix: usize, taught: &Taught, fixing: bool, busy: bool) -> Op
         ui.set_width(ui.available_width());
         ui.label(RichText::new(format!("{}. {}", ix + 1, taught.step.name)).strong());
         ui.label(&taught.step.prompt);
+        let how = match taught.step.decide {
+            _ if taught.step.kind == Kind::Report => "The AI writes this on every run",
+            Some(false) => "Repeated from memory, without AI",
+            _ => "The AI decides on every run",
+        };
+        ui.label(RichText::new(how).size(12.).color(MUTED));
         if !taught.step.notes.is_empty() {
             ui.colored_label(WARN, format!("Remembered: {}", taught.step.notes));
         }

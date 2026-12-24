@@ -30,6 +30,7 @@ use crate::approvals;
 use crate::flow::{self, Flow};
 use crate::guard;
 use crate::limits::{self, Limits};
+use crate::replay;
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
 use crate::{AppEvent, Start, Waker};
@@ -76,20 +77,26 @@ impl WebViewDelegate for Inbox {
         let url = load.request().url.clone().into_url();
         let limits = self.agents.borrow().get(&webview.id()).cloned();
         let page = load.request().is_for_main_frame;
-        let refused = limits.is_some_and(|l| if page { l.may_visit(&url).is_err() } else { !l.may_load(&url) });
+        // In the person's own tab, a private place may use others. What a page from the internet asks for is not the
+        // person's choice; the address bar is, see `Cmd::Go`.
+        // The referrer comes first, because the tab's address is still the old one while a page starts to load.
+        // A page can leave the referrer out, but cannot name another site.
+        let from = load.request().referrer_url.clone().map(|u| u.into_url()).or_else(|| webview.url());
+        let from_private = || from.as_ref().is_some_and(|u| self.opened.is_private_site(u));
+        let (refused, may_be_private) = match limits {
+            Some(l) if page => (l.may_visit(&url).is_err(), l.may_be_private(&url)),
+            Some(l) => (!l.may_load(&url), l.may_be_private(&url)),
+            None if from_private() => (false, true),
+            None => (!page && !Limits::default().may_load(&url), false),
+        };
         if !refused {
-            let may_be_private = match self.agents.borrow().get(&webview.id()) {
-                Some(limits) => limits.may_be_private(&url),
-                // The person's own tab. What a page from the internet loads by itself is not their choice.
-                None => page || webview.url().is_some_and(|u| self.opened.is_private_site(&u)),
-            };
             if may_be_private {
-                self.opened.add(&url);
+                self.opened.add_new(&url);
             }
         } else {
-            eprintln!("blocked an agent's tab from loading {url}");
+            eprintln!("blocked a page from loading {url}");
             let mut answer = load.intercept(WebResourceResponse::new(url));
-            answer.send_body_data(b"<p>9Agent blocked this address: it is outside what this agent may open.".to_vec());
+            answer.send_body_data(b"<p>9Agent blocked this address: a page or an agent may not open it.".to_vec());
             answer.finish();
         }
     }
@@ -184,7 +191,8 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::FlowStatus(reply) => {
                 let lines = b.tabs.iter().filter_map(|t| {
                     let agent = t.agent.as_ref().filter(|a| a.task.is_some())?;
-                    Some(format!("{}: {}", agent.name, agent.state.summary()))
+                    let cost = agent.cost.as_ref().map(|c| format!(" ({c})")).unwrap_or_default();
+                    Some(format!("{}: {}{cost}", agent.name, agent.state.summary()))
                 });
                 let _ = reply.send(lines.collect::<Vec<_>>().join("\n"));
             }
@@ -229,14 +237,43 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                     // Dropping the reply tells the agent the lesson is over.
                     Msg::Teach { .. } => {}
-                    Msg::Finished(Ok(End::Reply(text))) => b.end_lesson(Ok(text)),
-                    Msg::Finished(Ok(End::Report(path))) => {
-                        tab.log(format!("Saved {}", path.display()));
-                        tab.stop(State::Done(path));
+                    Msg::Recorded { take, reply } => {
+                        let recorded = tab.recorded.clone().unwrap_or_default();
+                        if take {
+                            tab.take_recorded();
+                        }
+                        let _ = reply.send(recorded);
                     }
-                    Msg::Finished(Err(e)) => {
-                        tab.log(format!("Failed: {e}"));
-                        tab.stop(State::Failed(e));
+                    Msg::Learned { at, step } => {
+                        let file = tab.agent.as_ref().and_then(|a| a.flow_file.clone());
+                        let saved = file.ok_or("this flow is not saved".to_owned());
+                        tab.log(match saved.and_then(|f| flow::save_learned(&f, at, &step)) {
+                            Ok(()) => format!("Remembered step {at} for next time"),
+                            Err(e) => format!("Step {at} was not remembered: {e}"),
+                        });
+                        b.shell.flows = flow::load_dir(Path::new("flows"));
+                    }
+                    Msg::Used(used) => {
+                        if let Some(agent) = &mut tab.agent {
+                            agent.used += used;
+                        }
+                    }
+                    Msg::Note(line) => tab.log(line),
+                    Msg::Finished(Ok(End::Reply(text))) => b.end_lesson(Ok(text)),
+                    Msg::Finished(result) => {
+                        if let Some(agent) = &mut tab.agent {
+                            let took = agent.started.elapsed().as_secs();
+                            agent.cost = Some(format!("{took} s, {}", agent.used));
+                        }
+                        let (line, state) = match result {
+                            Ok(End::Report(path)) => (format!("Saved {}", path.display()), State::Done(Some(path))),
+                            Ok(_) => ("Done".into(), State::Done(None)),
+                            Err(e) => (format!("Failed: {e}"), State::Failed(e)),
+                        };
+                        tab.log(line);
+                        let cost = tab.agent.as_ref().and_then(|a| a.cost.clone()).unwrap_or_default();
+                        tab.log(cost);
+                        tab.stop(state);
                     }
                 }
             }
@@ -458,15 +495,7 @@ impl Browser {
         let id = self.open_tab(url);
         if let Some(tab) = self.tab(id) {
             let webview = tab.webview.id();
-            tab.agent = Some(AgentInfo {
-                name,
-                run: 0,
-                limits: limits.clone(),
-                flow_file: None,
-                task: None,
-                log: vec![],
-                state: State::Working,
-            });
+            tab.agent = Some(AgentInfo::new(name, 0, limits.clone()));
             self.inbox.agents.borrow_mut().insert(webview, limits);
         }
         id
@@ -486,10 +515,23 @@ impl Browser {
             return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
         }
         // All or nothing: a missing key must not leave half the agents running.
-        let needs_model = flow.agents.iter().any(|a| a.script.is_empty());
-        let (provider, key, model) = self.model(needs_model)?;
-        let brains: Result<Vec<_>, _> =
-            flow.agents.iter().map(|spec| Brain::new(spec, provider, &key, &model)).collect();
+        let steps: Vec<_> = flow.steps.iter().skip(1).cloned().collect();
+        let needs_model = if steps.is_empty() {
+            flow.agents.iter().any(|a| a.script.is_empty())
+        } else {
+            // Reading ends in a report, which only a model can write.
+            steps.iter().any(|s| !s.repeats() || s.kind == flow::Kind::Read)
+        };
+        let (provider, key, name) = match self.model(needs_model) {
+            Err(e) if needs_model => return Err(e),
+            // A flow from memory runs without one, and says so if it does need it after all.
+            other => other.unwrap_or((self.shell.provider, String::new(), String::new())),
+        };
+        let model = replay::Model { provider, key, name };
+        let brains: Result<Vec<_>, _> = match steps.is_empty() {
+            true => flow.agents.iter().map(|a| Brain::new(a, provider, &model.key, &model.name).map(Some)).collect(),
+            false => Ok(vec![None]),
+        };
         let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Agent window."))?;
         let many = flow.agents.len() > 1;
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
@@ -501,8 +543,12 @@ impl Browser {
             });
             let id = self.open_agent_tab(spec.name.clone(), url, limits);
             let run = self.new_run();
-            let job = Job { tab: id, run, flow: flow.name.clone(), name: spec.name, kit: Kit::Flow };
-            let task = runtime.spawn(agent::run(job, brain, proxy.clone()));
+            let (kit, parts) = (Kit::Flow, Default::default());
+            let job = Job { tab: id, run, flow: flow.name.clone(), name: spec.name, kit, first: 0, parts };
+            let task = match brain {
+                Some(brain) => runtime.spawn(agent::run(job, brain, proxy.clone())),
+                None => runtime.spawn(agent::run_steps(job, steps.clone(), model.clone(), proxy.clone())),
+            };
             if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
                 agent.run = run;
                 agent.flow_file = flow.path.clone();
@@ -510,6 +556,7 @@ impl Browser {
             }
             if let Some(tab) = self.tab(id) {
                 tab.motion = flow.motion;
+                tab.recorded = (!steps.is_empty()).then(Vec::new);
             }
         }
         self.shell.grid = many;
@@ -574,21 +621,23 @@ impl Browser {
         };
         let name = "9Agent".to_owned();
         let run = self.new_run();
-        let job = Job { tab: id, run, flow: self.shell.teach.name.clone(), name: name.clone(), kit: Kit::Teach };
+        let job = Job {
+            tab: id,
+            run,
+            flow: self.shell.teach.name.clone(),
+            name: name.clone(),
+            kit: Kit::Teach,
+            first: 0,
+            parts: Default::default(),
+        };
         let task = runtime.spawn(agent::run(job, brain, proxy.clone())).abort_handle();
         let limits = Arc::new(Limits { local: vec![page], ..Default::default() });
         if let Some(tab) = self.tab(id) {
             let webview = tab.webview.id();
             tab.recorded = Some(vec![]);
-            tab.agent = Some(AgentInfo {
-                name,
-                run,
-                limits: limits.clone(),
-                flow_file: None,
-                task: Some(task),
-                log: vec![],
-                state: State::Working,
-            });
+            let mut agent = AgentInfo::new(name, run, limits.clone());
+            agent.task = Some(task);
+            tab.agent = Some(agent);
             self.inbox.agents.borrow_mut().insert(webview, limits);
         }
         self.shell.teach.tab = Some(id);
@@ -598,8 +647,7 @@ impl Browser {
 
     fn collect_recorded(&mut self) {
         let Some(id) = self.shell.teach.tab else { return };
-        if let Some(recorded) = self.tab(id).and_then(|t| t.recorded.as_mut()) {
-            let actions = std::mem::take(recorded);
+        if let Some(actions) = self.tab(id).map(Tab::take_recorded) {
             self.shell.teach.did(actions);
         }
     }
@@ -646,8 +694,10 @@ impl Browser {
     fn command(&mut self, cmd: Cmd, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
         match cmd {
             Cmd::Go(text) => {
+                let url = address(&text);
+                self.inbox.opened.add(&url);
                 if let Some(tab) = self.active() {
-                    tab.webview.load(address(&text));
+                    tab.webview.load(url);
                 }
                 self.page_focused = true;
             }

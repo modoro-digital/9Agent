@@ -2,6 +2,7 @@
 //!
 //! An action moves through `Phase`s on the window's thread, so the person sees each one happen.
 
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -17,7 +18,7 @@ use tokio::task::AbortHandle;
 use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
-use crate::agent::Action;
+use crate::agent::{Action, Target, Usage};
 use crate::approvals;
 use crate::flow::ScriptStep;
 use crate::limits::{self, Access};
@@ -32,6 +33,10 @@ const SCRIPT_MAX: Duration = Duration::from_secs(20);
 const STILL: f32 = 4.;
 const MOVES_MAX: u8 = 3;
 const RETRY: Duration = Duration::from_millis(300);
+
+/// The person said no.
+pub const REFUSED: &str = "The person did not allow this. Do not try it another way.";
+pub const READ_ONLY: &str = "This agent may only read, so this step is not allowed. Go on without it.";
 
 /// A click on one of these needs the person's yes. The list errs towards asking.
 const SENSITIVE: &[&str] = &[
@@ -70,7 +75,8 @@ pub enum State {
     NeedsPerson(String),
     /// The agent waits for a yes or no to a sensitive step.
     Approval(String),
-    Done(PathBuf),
+    /// With its report, if the flow had anything to report.
+    Done(Option<PathBuf>),
     Failed(String),
     Stopped,
 }
@@ -86,7 +92,8 @@ impl State {
             Self::Working => "working".into(),
             Self::NeedsPerson(_) => "waiting for the person to do something in its tab".into(),
             Self::Approval(_) => "waiting for the person to allow a step".into(),
-            Self::Done(path) => {
+            Self::Done(None) => "done, nothing to report".into(),
+            Self::Done(Some(path)) => {
                 let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
                 format!("done, report at {}", path.display())
             }
@@ -107,6 +114,30 @@ pub struct AgentInfo {
     pub task: Option<AbortHandle>,
     pub log: Vec<String>,
     pub state: State,
+    pub started: Instant,
+    pub used: Usage,
+    /// How long it took and what it cost, once it is over.
+    pub cost: Option<String>,
+    /// A step with consequences that was carried out, but whose result the page never showed.
+    unsure: Option<approvals::Step>,
+}
+
+impl AgentInfo {
+    pub fn new(name: String, run: u64, limits: limits::Shared) -> Self {
+        Self {
+            name,
+            run,
+            limits,
+            flow_file: None,
+            task: None,
+            log: vec![],
+            state: State::Working,
+            started: Instant::now(),
+            used: Usage::default(),
+            cost: None,
+            unsure: None,
+        }
+    }
 }
 
 enum Phase {
@@ -132,6 +163,8 @@ struct Job {
     /// Where the cursor has moved to and for which step. Checked once more just before the click.
     arrived: Option<(DevicePoint, String)>,
     moves: u8,
+    /// Set once a step with consequences has been carried out.
+    pressed: Option<approvals::Step>,
 }
 
 pub struct Tab {
@@ -146,6 +179,9 @@ pub struct Tab {
     pub offer: Option<approvals::Step>,
     /// What the agent did here, while the person is teaching it.
     pub recorded: Option<Vec<ScriptStep>>,
+    /// The page as last read, and as it was before the last recorded action. Only good for telling them apart.
+    seen: u64,
+    before: u64,
     job: Option<Job>,
     script_no: u64,
     /// The next unused element number. Kept here because a page forgets it when the tab moves on.
@@ -166,6 +202,8 @@ impl Tab {
             motion,
             offer: None,
             recorded: None,
+            seen: 0,
+            before: 0,
             job: None,
             script_no: 0,
             next_ref: 1,
@@ -215,21 +253,24 @@ impl Tab {
         self.log(match &action {
             Action::Read { .. } => "Reads the page".into(),
             Action::Navigate(url) => format!("Opens {}", url.host_str().unwrap_or("a page")),
-            Action::Click { .. } => "Looks for an element to click".into(),
+            Action::Click(_) => "Looks for an element to click".into(),
             Action::Type { .. } => "Looks for a field to type in".into(),
             Action::Scroll { down } => format!("Scrolls {}", if *down { "down" } else { "up" }),
             Action::Ask(request) => format!("Asks you: {request}"),
         });
+        let step = |tool: &str, input| ScriptStep { tool: tool.into(), input: object(input), ..Default::default() };
         match &action {
-            Action::Navigate(url) => self.record("navigate", None, json!({"url": url.as_str()})),
+            Action::Navigate(url) => self.record(step("navigate", json!({"url": url.as_str()}))),
             Action::Scroll { down } => {
-                self.record("scroll", None, json!({"direction": if *down { "down" } else { "up" }}));
+                self.record(step("scroll", json!({"direction": if *down { "down" } else { "up" }})));
             }
+            // Every other action ends with reading the page from the top.
+            Action::Read { offset: offset @ 1.. } => self.record(step("read_page", json!({"offset": offset}))),
             _ => {}
         }
         let phase = match &action {
             Action::Read { .. } => Phase::Settle { since: now },
-            Action::Click { .. } | Action::Type { .. } => Phase::Locate,
+            Action::Click(_) | Action::Type { .. } => Phase::Locate,
             Action::Navigate(url) => {
                 self.webview.load(url.clone());
                 Phase::Settle { since: now }
@@ -249,7 +290,8 @@ impl Tab {
             }
         };
         let locate = matches!(phase, Phase::Locate);
-        self.job = Some(Job { action, reply, phase, asked: now, allowed: None, arrived: None, moves: 0 });
+        self.job =
+            Some(Job { action, reply, phase, asked: now, allowed: None, arrived: None, moves: 0, pressed: None });
         if locate {
             self.ask_page("locate", proxy);
         }
@@ -278,7 +320,7 @@ impl Tab {
         let was_approval = matches!(before, Some(State::Approval(_)));
         if !yes {
             self.log("You said no".into());
-            self.finish(Err("The person did not allow this. Do not try it another way.".into()));
+            self.finish(Err(REFUSED.into()));
         } else if was_approval {
             self.log("You allowed it".into());
             if let (Some(job), Some(State::Approval(what))) = (&mut self.job, before) {
@@ -405,6 +447,7 @@ impl Tab {
             // The page can forge this answer, so its own words never reach the model.
             return self.finish(Err(match error {
                 "gone" => "That element is not on the page now. Call read_page.",
+                "several" => "More than one element has those words.",
                 "changed" => "That element now says something else. Call read_page.",
                 "covered" => "That element is covered by something else, such as a banner.",
                 _ => "The page gave an answer that could not be used.",
@@ -426,7 +469,10 @@ impl Tab {
                     "This page shows a CAPTCHA. Complete it, then press Continue.".into(),
                 ));
             }
-            Phase::Snapshot => self.finish(Ok(describe(&page))),
+            Phase::Snapshot => {
+                self.saw(&page);
+                self.finish(Ok(describe(&page)));
+            }
             _ => {}
         }
     }
@@ -443,7 +489,16 @@ impl Tab {
         if !(0. ..=size.width).contains(&to.x) || !(0. ..=size.height).contains(&to.y) {
             return self.finish(Err("That element cannot be reached on the page.".into()));
         }
-        let Some(job) = &self.job else { return };
+        let Some(job) = &mut self.job else { return };
+        if let Action::Click(target) | Action::Type { target, .. } = &mut job.action
+            && let Target::Named { label: wanted, .. } = &*target
+        {
+            if *wanted != label {
+                return self.finish(Err("That element is not on the page now. Call read_page.".into()));
+            }
+            // From here on it is this very element, even if the page grows another with the same words.
+            *target = Target::Id(page["id"].as_u64().unwrap_or(0) as usize);
+        }
         // Naming the site tells the person where the click goes, and a page swap changes the question.
         let site = self.webview.url().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
         let (what, sensitive) = match &job.action {
@@ -466,28 +521,40 @@ impl Tab {
         let read_only = self.agent.as_ref().is_some_and(|a| a.limits.permissions.access == Access::Read);
         let types = matches!(job.action, Action::Type { .. }) && page["enter_sends"] == true;
         if read_only && (sensitive || types) {
-            return self.finish(Err("This agent may only read, so this step is not allowed. Go on without it.".into()));
+            return self.finish(Err(READ_ONLY.into()));
         }
         let step = approvals::Step { site, button: label.clone(), typed: matches!(job.action, Action::Type { .. }) };
         // A button without words could be any button.
         let named = page["unnamed"] != true;
         let approvals = self.agent.as_ref().map(|a| &a.limits.approvals);
         let ahead = approvals.is_some_and(|a| a.never_ask || named && a.covers(&step));
+        let once = sensitive;
+        if once && self.agent.as_ref().is_some_and(|a| a.unsure.as_ref() == Some(&step)) {
+            return self.finish(Err(UNSURE.into()));
+        }
         let sensitive = sensitive && !ahead && job.allowed.as_ref() != Some(&what);
-        if !sensitive && let Some((at, step)) = &job.arrived {
-            if *step != what {
+        if !sensitive && let Some((at, doing)) = &job.arrived {
+            if *doing != what {
                 return self.finish(Err("The element changed before the click. Call read_page.".into()));
             }
             if (to - *at).length() <= STILL * scale {
-                match &job.action {
-                    Action::Type { text, submit, .. } => {
-                        let input = json!({"text": text, "submit": submit});
-                        self.record("type_text", Some(label), input);
-                    }
-                    _ => self.record("click", Some(label), json!({})),
-                }
+                let (tool, input) = match &job.action {
+                    Action::Type { text, submit, .. } => ("type_text", json!({"text": text, "submit": submit})),
+                    _ => ("click", json!({})),
+                };
+                let near = page["near"].as_str().map(str::to_owned);
+                let input = object(input);
+                self.record(ScriptStep {
+                    tool: tool.into(),
+                    label: Some(label),
+                    near,
+                    once,
+                    input,
+                    ..Default::default()
+                });
                 let now = Instant::now();
                 if let Some(job) = &mut self.job {
+                    job.pressed = once.then_some(step);
                     job.phase = Phase::Press { until: now + self.motion.press() };
                 }
                 self.clicked = Some(now);
@@ -540,9 +607,15 @@ impl Tab {
 
     fn ask_page(&mut self, op: &str, proxy: &EventLoopProxy<AppEvent>) {
         let (id, offset) = match self.job.as_ref().map(|j| &j.action) {
-            Some(Action::Click { id } | Action::Type { id, .. }) => (*id, 0),
-            Some(Action::Read { offset }) => (0, *offset),
-            _ => (0, 0),
+            Some(Action::Click(target) | Action::Type { target, .. }) => (
+                match target {
+                    Target::Id(id) => json!(id),
+                    Target::Named { label, near } => json!({"label": label, "near": near}),
+                },
+                0,
+            ),
+            Some(Action::Read { offset }) => (json!(0), *offset),
+            _ => (json!(0), 0),
         };
         self.script_no += 1;
         let first = self.next_ref;
@@ -564,7 +637,12 @@ impl Tab {
         )));
     }
 
-    fn finish(&mut self, result: Result<String, String>) {
+    fn finish(&mut self, mut result: Result<String, String>) {
+        let pressed = self.job.as_mut().and_then(|j| j.pressed.take());
+        if let (Err(e), Some(step), Some(agent)) = (&mut result, pressed, &mut self.agent) {
+            agent.unsure = Some(step);
+            *e = UNSURE.into();
+        }
         if let Err(e) = &result {
             self.log(format!("Problem: {e}"));
         }
@@ -581,9 +659,33 @@ impl Tab {
         }
     }
 
-    fn record(&mut self, tool: &str, label: Option<String>, input: Value) {
-        if let (Some(recorded), Value::Object(input)) = (&mut self.recorded, input) {
-            recorded.push(ScriptStep { tool: tool.into(), label, input });
+    fn record(&mut self, step: ScriptStep) {
+        if let Some(recorded) = &mut self.recorded {
+            self.before = self.seen;
+            recorded.push(step);
+        }
+    }
+
+    /// What was carried out, but only between actions: the last one is not complete before its result is known.
+    pub fn take_recorded(&mut self) -> Vec<ScriptStep> {
+        if self.job.is_some() {
+            return vec![];
+        }
+        self.recorded.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Notes what the last action led to. Reading again corrects it, for a page that was slow.
+    fn saw(&mut self, page: &Value) {
+        if page["offset"] != 0 {
+            return;
+        }
+        let mut hash = std::hash::DefaultHasher::new();
+        (page["url"].as_str(), page["text"].as_str()).hash(&mut hash);
+        self.seen = hash.finish();
+        let last = self.recorded.as_mut().and_then(|r| r.last_mut()).filter(|s| s.tool != "read_page");
+        if let (Some(step), Some(url)) = (last, self.webview.url()) {
+            step.lands = Some(lands(&url));
+            step.changed = self.seen != self.before;
         }
     }
 
@@ -606,6 +708,23 @@ pub fn press_key(webview: &WebView, key: Key, modifiers: Modifiers) {
             false,
         )));
     }
+}
+
+pub const UNSURE: &str = "This step was carried out, but the page did not show whether it worked. Look at the tab yourself. \
+    9Agent does not do it again.";
+
+fn object(value: Value) -> serde_json::Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Default::default(),
+    }
+}
+
+/// The site and path. Parts with a digit are left open: order numbers and dates differ every day.
+fn lands(url: &url::Url) -> String {
+    let part = |p: &str| if p.contains(|c: char| c.is_ascii_digit()) { "*".to_owned() } else { p.to_owned() };
+    let path: Vec<_> = url.path().split('/').map(part).collect();
+    format!("{}{}", url.host_str().unwrap_or_default(), path.join("/"))
 }
 
 fn is_sensitive(label: &str, link: bool) -> bool {
@@ -649,6 +768,14 @@ mod tests {
         for label in ["Search", "Next page", "Tìm kiếm", "Opening hours", "Postcode"] {
             assert!(!is_sensitive(label, false), "{label}");
         }
+    }
+
+    #[test]
+    fn a_page_counts_as_the_same_whatever_todays_number_is() {
+        let lands = |u: &str| lands(&url::Url::parse(u).unwrap());
+        assert_eq!(lands("https://shop.com/order/8812/thanks?x=1"), lands("https://shop.com/order/9/thanks"));
+        assert_ne!(lands("https://shop.com/order/8812/failed"), lands("https://shop.com/order/8812/thanks"));
+        assert_ne!(lands("https://shop.com/"), lands("https://login.shop.com/"));
     }
 
     #[test]
