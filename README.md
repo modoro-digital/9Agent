@@ -20,20 +20,35 @@ cargo run                            # the browser; run flows from the panel on 
 - **Model:** flows with steps use Claude. Enter your API key under Model in the panel, or set `ANTHROPIC_API_KEY`. Each run is billed to your account, and the pages an agent reads are sent to the model.
 - **You stay in charge:** an agent asks before clicks such as buy, send or delete, cannot fill in passwords or card details, and stops at a CAPTCHA for you to complete. Google Search sometimes shows one.
 
+## Use it from another agent (MCP)
+
+9Agent works on its own, and it is also an [MCP](https://modelcontextprotocol.io) server. Another agent can then open tabs, click, type and run your saved flows, while you watch each step in the window. Build it first with `cargo build`, then run one of these in the project folder:
+
+```bash
+claude mcp add 9agent -- "$PWD/target/debug/9agent" mcp --home "$PWD"
+codex mcp add 9agent -- "$PWD/target/debug/9agent" mcp --home "$PWD"
+```
+
+- The window opens when the other agent opens its first tab, and closes when that agent disconnects. It is a separate window: it does not share sign-ins with one you opened yourself.
+- The same rules apply as for 9Agent's own agents. Questions such as "Click Buy now?" appear in the 9Agent window, and only you can answer them there.
+- Some clients give up on a step after a minute, before you may have answered. In Codex, raise `tool_timeout_sec` for this server. A step the client gave up on is dropped, even if you allow it later.
+- Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`.
+- `--home` is the folder with `flows/` and `reports/`.
+
 ## Planned features
 
 - **Deep Action:** breaks a goal into steps and carries them out on websites and in apps, such as clicking, filling in forms, scheduling, and posting. Tasks can run in a separate window.
 - **Deep Search:** gathers information from public pages and from accounts the user is signed in to (X, Reddit, email, CRM), then compiles it into a report.
 - **Local memory:** stores data on the user's device by default and encrypts login credentials.
 
-## Working with other agents (planned)
+## Working with other agents
 
-9Agent is meant to be an open tool in a wider agent ecosystem, not only a standalone browser. Two modes are planned:
+9Agent is meant to be an open tool in a wider agent ecosystem, not only a standalone browser. There are two modes; the second is still planned:
 
 - **Controlled by other agents:** an external agent uses 9Agent as its browser, sending it goals or individual actions and receiving the results.
 - **Running other agents inside 9Agent:** users connect the agents they already use and run them directly in the browser.
 
-The integration protocol has not been chosen yet. In both modes, the user should decide which agents get access, which sites and accounts they can use, and which actions need approval.
+The first mode works today over MCP. In both modes, the user should decide which agents get access, which sites and accounts they can use, and which actions need approval.
 
 ## Use cases
 

@@ -9,6 +9,7 @@ use anthropic::types::messages::{
     CacheControl, ContentBlock, EffortLevel, MessageCreateParams, MessageParam, OutputConfig, StopReason, Tool,
     ToolInputSchema, ToolResultBlockParam,
 };
+use anthropic::{ApiErrorKind, CallError};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use winit::event_loop::EventLoopProxy;
@@ -121,7 +122,7 @@ impl Brain {
                     let next = (**params).clone().add_message(*reply).add_message(MessageParam::user(blocks));
                     **params = next;
                 }
-                let mut reply = client.messages().create(&**params).await.map_err(|e| e.to_string())?;
+                let mut reply = client.messages().create(&**params).await.map_err(model_error)?;
                 reply.content.retain(|b| !matches!(b, ContentBlock::Text(t) if t.text.is_empty()));
                 match &reply.stop_reason {
                     Some(StopReason::ToolUse) => {}
@@ -142,7 +143,16 @@ impl Brain {
     }
 }
 
-fn tools() -> Vec<(&'static str, &'static str, Value)> {
+fn model_error(error: CallError) -> String {
+    match &error {
+        CallError::Api(e) if e.kind() == ApiErrorKind::Authentication => {
+            "No valid Claude API key. Add one under Model in the 9Agent window, or set ANTHROPIC_API_KEY.".into()
+        }
+        _ => error.to_string(),
+    }
+}
+
+pub fn tools() -> Vec<(&'static str, &'static str, Value)> {
     let obj = |props: Value, required: Value| json!({"type": "object", "properties": props, "required": required, "additionalProperties": false});
     let id = json!({"type": "integer", "description": "Element number from the latest page"});
     vec![
@@ -181,7 +191,7 @@ fn tools() -> Vec<(&'static str, &'static str, Value)> {
 }
 
 /// `Ok(None)` is save_report, the only tool the browser does not carry out.
-fn parse_action(call: &ToolCall) -> Result<Option<Action>, String> {
+pub fn parse_action(call: &ToolCall) -> Result<Option<Action>, String> {
     let text = |k: &str| call.input[k].as_str().map(str::to_owned).ok_or(format!("\"{k}\" must be text"));
     let id = || call.input["id"].as_u64().map(|n| n as usize).ok_or("\"id\" must be an element number".to_owned());
     Ok(Some(match call.name.as_str() {

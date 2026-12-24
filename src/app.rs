@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_glow::EguiGlow;
@@ -22,27 +23,30 @@ use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, NamedKey as WinitNamed};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{Window, WindowId};
+use winit::window::{UserAttentionType, Window, WindowId};
 
 use crate::agent::{self, Brain, Msg};
 use crate::flow::{self, Flow};
 use crate::tab::{AgentInfo, State, Tab, press_key};
 use crate::ui::{self, Cmd, Shell};
-use crate::{AppEvent, Waker};
+use crate::{AppEvent, Start, Waker};
 
 const HOME: &str = "https://duckduckgo.com/";
 const MODEL: &str = "claude-opus-5-6";
+/// Each tab holds a page and its picture in memory.
+const TABS_MAX: usize = 12;
+const NO_TAB: &str = "You have no tab with that number. It may have been closed.";
 const FRAME: Duration = Duration::from_millis(16);
 
 /// What pages report between frames. Servo calls this on the window's thread.
 #[derive(Default)]
 struct Inbox {
     repaint: RefCell<Vec<WebView>>,
-    /// With the start page of the agent whose tab asked, if any.
-    popups: RefCell<Vec<(CreateNewWebViewRequest, Option<Url>)>>,
+    /// With the limits of the agent whose tab asked, if any.
+    popups: RefCell<Vec<(CreateNewWebViewRequest, Option<crate::Allow>)>>,
     crashed: RefCell<Vec<WebView>>,
-    /// Tabs worked by agents, with the page each one's flow starts on.
-    agents: RefCell<HashMap<WebViewId, Url>>,
+    /// Tabs worked by agents, with the local sites each may open.
+    agents: RefCell<HashMap<WebViewId, crate::Allow>>,
 }
 
 impl WebViewDelegate for Inbox {
@@ -50,8 +54,8 @@ impl WebViewDelegate for Inbox {
         self.repaint.borrow_mut().push(webview);
     }
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
-        let start = self.agents.borrow().get(&parent.id()).cloned();
-        self.popups.borrow_mut().push((request, start));
+        let allow = self.agents.borrow().get(&parent.id()).cloned();
+        self.popups.borrow_mut().push((request, allow));
     }
     /// No website may send a tab to a local file or another program.
     fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
@@ -66,7 +70,7 @@ impl WebViewDelegate for Inbox {
     /// ask again after a redirect; `Tab::script_done` keeps the agent from reading where that led.
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
         let url = load.request().url.clone().into_url();
-        let blocked = self.agents.borrow().get(&webview.id()).is_some_and(|start| !crate::agent_may_load(&url, start));
+        let blocked = self.agents.borrow().get(&webview.id()).is_some_and(|allow| !crate::agent_may_load(&url, allow));
         if blocked {
             eprintln!("blocked an agent's tab from loading {url}");
             let mut answer = load.intercept(WebResourceResponse::new(url));
@@ -112,13 +116,13 @@ struct Shots {
 pub struct App {
     proxy: EventLoopProxy<AppEvent>,
     runtime: Handle,
-    run: Option<Flow>,
+    start: Start,
     browser: Option<Browser>,
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<AppEvent>, runtime: Handle, run: Option<Flow>) -> Self {
-        Self { proxy, runtime, run, browser: None }
+    pub fn new(proxy: EventLoopProxy<AppEvent>, runtime: Handle, start: Start) -> Self {
+        Self { proxy, runtime, start, browser: None }
     }
 }
 
@@ -128,15 +132,17 @@ impl ApplicationHandler<AppEvent> for App {
             return;
         }
         let mut browser = Browser::open(event_loop, &self.proxy);
-        match self.run.take() {
-            Some(flow) => browser.run_flow(flow, &self.runtime, &self.proxy),
-            None => drop(browser.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
+        match std::mem::replace(&mut self.start, Start::Home) {
+            Start::Flow(flow) => browser.run_flow_from_window(flow, &self.runtime, &self.proxy),
+            Start::Mcp => {}
+            Start::Home => drop(browser.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
         }
         self.browser = Some(browser);
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: AppEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         let Some(b) = &mut self.browser else { return };
+        let waiting = b.tabs.iter().filter(|t| t.waits_for_person()).count();
         match event {
             AppEvent::Wake => b.pump(),
             AppEvent::Script(id, no, result) => {
@@ -144,6 +150,50 @@ impl ApplicationHandler<AppEvent> for App {
                     tab.script_done(no, result);
                 }
             }
+            AppEvent::Quit => event_loop.exit(),
+            AppEvent::OpenTab { name, url, allow, reply } => {
+                let result = if b.tabs.len() >= TABS_MAX {
+                    Err(format!("{TABS_MAX} tabs are open already. Close one first."))
+                } else {
+                    let id = b.open_agent_tab(name, url, allow);
+                    b.shell.grid = b.tabs.len() > 1;
+                    Ok(id)
+                };
+                let _ = reply.send(result);
+            }
+            AppEvent::RunFlow(flow, reply) => {
+                let names: Vec<_> = flow.agents.iter().map(|a| a.name.clone()).collect();
+                let result = b.run_flow(flow, &self.runtime, &self.proxy).map(|()| names.join(", "));
+                let _ = reply.send(result);
+            }
+            AppEvent::FlowStatus(reply) => {
+                let lines = b.tabs.iter().filter_map(|t| {
+                    let agent = t.agent.as_ref().filter(|a| a.task.is_some())?;
+                    Some(format!("{}: {}", agent.name, agent.state))
+                });
+                let _ = reply.send(lines.collect::<Vec<_>>().join("\n"));
+            }
+            AppEvent::ListTabs(reply) => {
+                let tabs = b.tabs.iter().filter_map(|t| {
+                    let agent = t.agent.as_ref().filter(|a| a.task.is_none())?;
+                    let url = t.webview.url().map(|u| u.to_string()).unwrap_or_default();
+                    Some(format!("Tab {} ({}): {url}", t.id, agent.name))
+                });
+                let _ = reply.send(tabs.collect::<Vec<_>>().join("\n"));
+            }
+            AppEvent::CloseTab { tab, reply } => {
+                let result = if b.outside_tab(tab).is_some() {
+                    b.close(tab);
+                    Ok("Closed".into())
+                } else {
+                    Err(NO_TAB.into())
+                };
+                let _ = reply.send(result);
+            }
+            AppEvent::Step { tab, action, reply } => match b.outside_tab(tab) {
+                Some(tab) => tab.start(action, reply, &self.proxy),
+                None => drop(reply.send(Err(NO_TAB.into()))),
+            },
             AppEvent::Agent(id, msg) => {
                 let Some(tab) = b.tab(id) else { return };
                 match msg {
@@ -158,6 +208,10 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                 }
             }
+        }
+        if b.tabs.iter().filter(|t| t.waits_for_person()).count() > waiting {
+            // The person is often in another program while agents work.
+            b.window.request_user_attention(Some(UserAttentionType::Critical));
         }
         b.window.request_redraw();
     }
@@ -271,12 +325,12 @@ impl Browser {
     fn pump(&mut self) {
         self.servo.spin_event_loop();
         let popups = self.inbox.popups.take();
-        for (request, start) in popups {
+        for (request, allow) in popups {
             let id = self.add_tab(|ctx| request.builder(ctx));
             // A popup keeps the limits of the agent's tab it came from.
-            if let (Some(start), Some(tab)) = (start, self.tab(id)) {
+            if let (Some(allow), Some(tab)) = (allow, self.tab(id)) {
                 let webview = tab.webview.id();
-                self.inbox.agents.borrow_mut().insert(webview, start);
+                self.inbox.agents.borrow_mut().insert(webview, allow);
             }
         }
         let crashed = self.inbox.crashed.take();
@@ -318,35 +372,56 @@ impl Browser {
         }
     }
 
-    fn run_flow(&mut self, flow: Flow, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
-        self.shell.notice = None;
+    fn open_agent_tab(&mut self, name: String, url: Url, allow: crate::Allow) -> u64 {
+        let id = self.open_tab(url);
+        if let Some(tab) = self.tab(id) {
+            let webview = tab.webview.id();
+            tab.agent = Some(AgentInfo { name, allow: allow.clone(), task: None, log: vec![], state: State::Working });
+            self.inbox.agents.borrow_mut().insert(webview, allow);
+        }
+        id
+    }
+
+    /// A tab opened over MCP. The person's own tabs and those of flows are out of reach there.
+    fn outside_tab(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tab(id).filter(|t| t.agent.as_ref().is_some_and(|a| a.task.is_none()))
+    }
+
+    fn run_flow_from_window(&mut self, flow: Flow, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        self.shell.notice = self.run_flow(flow, runtime, proxy).err();
+    }
+
+    fn run_flow(&mut self, flow: Flow, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) -> Result<(), String> {
+        if self.tabs.len() + flow.agents.len() > TABS_MAX {
+            return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
+        }
         // All or nothing: a missing key must not leave half the agents running.
-        let brains: Result<Vec<_>, _> =
-            flow.agents.iter().map(|spec| Brain::new(spec, self.shell.key.trim(), self.shell.model.trim())).collect();
-        let brains = match brains {
-            Ok(brains) => brains,
-            Err(e) => {
-                self.shell.notice = Some(format!("{e}. Add your key under Model."));
-                return;
-            }
-        };
+        let (key, model) = (self.shell.key.trim(), self.shell.model.trim());
+        let brains: Result<Vec<_>, _> = flow.agents.iter().map(|spec| Brain::new(spec, key, model)).collect();
+        let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Agent window."))?;
         let many = flow.agents.len() > 1;
         for (spec, brain) in flow.agents.into_iter().zip(brains) {
             let url = crate::web_url(&spec.start).expect("checked when the flow was read");
-            let id = self.open_tab(url.clone());
-            let webview = self.tab(id).expect("just added").webview.id();
-            self.inbox.agents.borrow_mut().insert(webview, url.clone());
-            let task = runtime.spawn(agent::run(id, flow.name.clone(), spec.name.clone(), brain, proxy.clone()));
-            let info = AgentInfo {
-                name: spec.name,
-                start: url,
-                task: task.abort_handle(),
-                log: vec![],
-                state: State::Working,
-            };
-            self.tab(id).expect("just added").agent = Some(info);
+            let id = self.open_agent_tab(spec.name.clone(), url.clone(), Arc::new([url]));
+            let task = runtime.spawn(agent::run(id, flow.name.clone(), spec.name, brain, proxy.clone()));
+            if let Some(agent) = self.tab(id).and_then(|t| t.agent.as_mut()) {
+                agent.task = Some(task.abort_handle());
+            }
         }
         self.shell.grid = many;
+        Ok(())
+    }
+
+    fn close(&mut self, id: u64) {
+        if let Some(tab) = self.tab(id) {
+            tab.stop(State::Stopped);
+        }
+        self.tabs.retain(|t| t.id != id);
+        match self.tabs.last().map(|t| t.id) {
+            None => drop(self.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
+            Some(last) if self.shell.active == id => self.select(last),
+            _ => {}
+        }
     }
 
     fn command(&mut self, cmd: Cmd, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
@@ -366,18 +441,8 @@ impl Browser {
                 self.page_focused = false;
             }
             Cmd::Select(id) => self.select(id),
-            Cmd::Close(id) => {
-                if let Some(tab) = self.tab(id) {
-                    tab.stop(State::Stopped);
-                }
-                self.tabs.retain(|t| t.id != id);
-                match self.tabs.last().map(|t| t.id) {
-                    None => drop(self.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
-                    Some(last) if self.shell.active == id => self.select(last),
-                    _ => {}
-                }
-            }
-            Cmd::Run(flow) => self.run_flow(flow, runtime, proxy),
+            Cmd::Close(id) => self.close(id),
+            Cmd::Run(flow) => self.run_flow_from_window(flow, runtime, proxy),
             Cmd::Answer(id, yes) => {
                 if let Some(tab) = self.tab(id) {
                     tab.answer(yes, proxy);

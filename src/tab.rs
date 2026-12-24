@@ -74,11 +74,27 @@ pub enum State {
     Stopped,
 }
 
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Working => write!(f, "working"),
+            Self::NeedsPerson(what) | Self::Approval(what) => write!(f, "waiting for the person: {what}"),
+            Self::Done(path) => {
+                let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+                write!(f, "done, report at {}", path.display())
+            }
+            Self::Failed(e) => write!(f, "failed: {e}"),
+            Self::Stopped => write!(f, "stopped by the person"),
+        }
+    }
+}
+
 pub struct AgentInfo {
     pub name: String,
-    /// The page its flow starts on.
-    pub start: url::Url,
-    pub task: AbortHandle,
+    /// The only local sites it may open: the page its flow starts on, or those the person allowed for MCP.
+    pub allow: crate::Allow,
+    /// `None` for an agent outside 9Agent that works this tab over MCP.
+    pub task: Option<AbortHandle>,
     pub log: Vec<String>,
     pub state: State,
 }
@@ -117,12 +133,14 @@ pub struct Tab {
     pub clicked: Option<Instant>,
     job: Option<Job>,
     script_no: u64,
+    /// The next unused element number. Kept here because a page forgets it when the tab moves on.
+    next_ref: u64,
 }
 
 impl Tab {
     pub fn new(id: u64, webview: WebView, ctx: Rc<OffscreenRenderingContext>) -> Self {
         let cursor = DevicePoint::new(80., 80.);
-        Self { id, webview, ctx, agent: None, cursor, clicked: None, job: None, script_no: 0 }
+        Self { id, webview, ctx, agent: None, cursor, clicked: None, job: None, script_no: 0, next_ref: 1 }
     }
 
     pub fn title(&self) -> String {
@@ -144,7 +162,18 @@ impl Tab {
         reply: oneshot::Sender<Result<String, String>>,
         proxy: &EventLoopProxy<AppEvent>,
     ) {
+        let refusal = match (&self.job, self.agent.as_ref().map(|a| &a.state)) {
+            (_, Some(State::Stopped)) => Some("The person stopped this agent. Do not continue."),
+            (Some(job), _) if !job.reply.is_closed() => Some("This tab is still busy with another step."),
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
+            // The caller may have given up already.
+            let _ = reply.send(Err(refusal.into()));
+            return;
+        }
         let now = Instant::now();
+        self.set_state(State::Working);
         self.log(match &action {
             Action::Read { .. } => "Reads the page".into(),
             Action::Navigate(url) => format!("Opens {}", url.host_str().unwrap_or("a page")),
@@ -181,8 +210,22 @@ impl Tab {
         }
     }
 
+    /// Drops a step whose caller has gone, so a late yes cannot carry it out. A mouse button already down is let up.
+    fn drop_unwanted(&mut self) {
+        if self.job.as_ref().is_some_and(|j| j.reply.is_closed() && !matches!(j.phase, Phase::Press { .. })) {
+            self.job = None;
+            self.log("The agent withdrew this step".into());
+            self.set_state(State::Working);
+        }
+    }
+
+    pub fn waits_for_person(&self) -> bool {
+        matches!(self.agent.as_ref().map(|a| &a.state), Some(State::NeedsPerson(_) | State::Approval(_)))
+    }
+
     /// The person pressed Continue, Allow or Don't allow.
     pub fn answer(&mut self, yes: bool, proxy: &EventLoopProxy<AppEvent>) {
+        self.drop_unwanted();
         if !matches!(self.job.as_ref().map(|j| &j.phase), Some(Phase::Hold)) {
             return;
         }
@@ -208,13 +251,16 @@ impl Tab {
     pub fn stop(&mut self, state: State) {
         self.job = None;
         if let Some(agent) = &mut self.agent {
-            agent.task.abort();
+            if let Some(task) = &agent.task {
+                task.abort();
+            }
             agent.state = state;
         }
     }
 
     /// Moves the current action on. Called about 60 times a second while `animating`.
     pub fn tick(&mut self, proxy: &EventLoopProxy<AppEvent>) {
+        self.drop_unwanted();
         let now = Instant::now();
         let Some(job) = &mut self.job else { return };
         match &mut job.phase {
@@ -289,7 +335,7 @@ impl Tab {
             return;
         }
         if let (Some(agent), Some(url)) = (&self.agent, self.webview.url())
-            && !crate::agent_may_load(&url, &agent.start)
+            && !crate::agent_may_load(&url, &agent.allow)
         {
             return self.finish(Err("Agents may not open or read local or private addresses.".into()));
         }
@@ -313,10 +359,16 @@ impl Tab {
             // The page can forge this answer, so its own words never reach the model.
             return self.finish(Err(match error {
                 "gone" => "That element is not on the page now. Call read_page.",
+                "changed" => "That element now says something else. Call read_page.",
                 "covered" => "That element is covered by something else, such as a banner.",
                 _ => "The page gave an answer that could not be used.",
             }
             .into()));
+        }
+        if matches!(job.phase, Phase::Snapshot) {
+            // The page can forge this number; it may only move forward, and not far.
+            let next = page["next"].as_u64().unwrap_or(0);
+            self.next_ref = next.clamp(self.next_ref, self.next_ref + 1000);
         }
         match job.phase {
             Phase::Locate => self.located(&page),
@@ -421,8 +473,9 @@ impl Tab {
             _ => (0, 0),
         };
         self.script_no += 1;
+        let first = self.next_ref;
         let (tab, no, proxy) = (self.id, self.script_no, proxy.clone());
-        self.webview.evaluate_javascript(format!("({PAGE_JS})('{op}',{id},{offset})"), move |result| {
+        self.webview.evaluate_javascript(format!("({PAGE_JS})('{op}',{id},{offset},{first})"), move |result| {
             let result = match result {
                 Ok(JSValue::String(text)) => Ok(text),
                 _ => Err("The page could not run the request.".into()),
@@ -451,7 +504,7 @@ impl Tab {
 
     pub fn log(&mut self, line: String) {
         if let Some(agent) = &mut self.agent {
-            println!("[{}] {line}", agent.name);
+            eprintln!("[{}] {line}", agent.name);
             agent.log.push(line);
         }
     }

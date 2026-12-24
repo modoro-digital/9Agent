@@ -3,15 +3,20 @@
 //! main.rs   start-up          app.rs   window, tabs, input
 //! tab.rs    one page + one agent's cursor and current action
 //! agent.rs  model loop        flow.rs  flow files       ui.rs  toolbar and agent panel
+//! mcp.rs    lets agents outside 9Agent work its tabs
 //!
 //! Left out on purpose, for now: schedules, bookmarks, history, downloads, extensions.
 
 mod agent;
 mod app;
 mod flow;
+mod mcp;
 mod tab;
 mod ui;
 
+use std::sync::{Arc, mpsc};
+
+use tokio::sync::{oneshot, watch};
 use url::Url;
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
@@ -21,6 +26,27 @@ pub enum AppEvent {
     /// A page script answered: tab, request number, JSON or error.
     Script(u64, u64, Result<String, String>),
     Agent(u64, agent::Msg),
+    // From an agent outside 9Agent, over MCP.
+    OpenTab {
+        name: String,
+        url: Url,
+        allow: Allow,
+        reply: oneshot::Sender<Result<u64, String>>,
+    },
+    ListTabs(oneshot::Sender<String>),
+    /// Answers with the agents' names once they have started.
+    RunFlow(flow::Flow, oneshot::Sender<Result<String, String>>),
+    FlowStatus(oneshot::Sender<String>),
+    CloseTab {
+        tab: u64,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    Step {
+        tab: u64,
+        action: agent::Action,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    Quit,
 }
 
 #[derive(Clone)]
@@ -46,18 +72,19 @@ pub fn web_url(text: &str) -> Result<Url, String> {
 }
 
 /// Whether an agent's tab may load `url`. Websites can steer an agent, so it must not reach this computer
-/// or the local network, except the exact site its flow starts on (for testing your own software).
+/// or the local network, except the sites in `allow` (for testing your own software).
 ///
 /// Judged by the address as written: a public name that resolves to a private address is not caught.
-pub fn agent_may_load(url: &Url, start: &Url) -> bool {
+pub fn agent_may_load(url: &Url, allow: &[Url]) -> bool {
     use std::net::IpAddr;
+    let allowed = || allow.iter().any(|a| a.origin() == url.origin());
     let ip = match url.host() {
         // These stay inside the page. file: and anything else without a host does not.
         None => return matches!(url.scheme(), "about" | "data" | "blob"),
         Some(url::Host::Domain(name)) => {
             let name = name.trim_end_matches('.');
             let local = !name.contains('.') || [".localhost", ".local", ".internal"].iter().any(|s| name.ends_with(s));
-            return !local || url.origin() == start.origin();
+            return !local || allowed();
         }
         Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
         Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip).to_canonical(),
@@ -69,27 +96,62 @@ pub fn agent_may_load(url: &Url, start: &Url) -> bool {
         }
         IpAddr::V6(ip) => ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local(),
     };
-    !private || url.origin() == start.origin()
+    !private || allowed()
+}
+
+const USAGE: &str = "usage: 9agent [--run FLOW.toml]\n       9agent mcp [--allow http://localhost:3000]...\n       both: [--home FOLDER] with flows/ and reports/";
+
+/// Local sites an agent may open. See `agent_may_load`.
+pub type Allow = Arc<[Url]>;
+
+/// What the window opens with.
+pub enum Start {
+    Home,
+    Flow(flow::Flow),
+    /// Nothing: the agent outside opens the first tab.
+    Mcp,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| "a TLS provider is already installed")?;
-    let mut run = None;
+    let mut start = Start::Home;
+    let mut allow = vec![];
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--run" => {
-                run = Some(flow::parse(&std::fs::read_to_string(args.next().ok_or("--run needs a flow file")?)?)?)
+        match (arg.as_str(), &start) {
+            ("--run", Start::Home) => {
+                let path = args.next().ok_or("--run needs a flow file")?;
+                start = Start::Flow(flow::parse(&std::fs::read_to_string(path)?)?);
             }
-            _ => return Err(format!("unknown option {arg}\nusage: 9agent [--run flows/demo.toml]").into()),
+            ("mcp", Start::Home) => start = Start::Mcp,
+            ("--allow", Start::Mcp) => allow.push(web_url(&args.next().ok_or("--allow needs an address")?)?),
+            // Another agent starts us in its own folder, not where the flows are.
+            ("--home", _) => std::env::set_current_dir(args.next().ok_or("--home needs a folder")?)?,
+            _ => return Err(format!("unexpected option {arg}\n{USAGE}").into()),
         }
     }
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let mut mcp_proxy = None;
+    if matches!(start, Start::Mcp) {
+        let (open, opened) = mpsc::channel();
+        let (sender, receiver) = watch::channel(None);
+        runtime.spawn(mcp::Server::new(open, receiver, allow.into()).run());
+        // The window needs the main thread. Wait here for the first tab, or for the other agent to leave.
+        if opened.recv().is_err() {
+            return Ok(());
+        }
+        mcp_proxy = Some((sender, opened));
+    }
     let event_loop = EventLoop::with_user_event().build()?;
-    let mut app = app::App::new(event_loop.create_proxy(), runtime.handle().clone(), run);
+    let mut app = app::App::new(event_loop.create_proxy(), runtime.handle().clone(), start);
+    if let Some((sender, _)) = &mcp_proxy {
+        sender.send_replace(Some(event_loop.create_proxy()));
+    }
     event_loop.run_app(&mut app)?;
+    // Reading stdin cannot be interrupted, and a normal shutdown would wait for it.
+    runtime.shutdown_background();
     Ok(())
 }
 
@@ -99,7 +161,7 @@ mod tests {
 
     #[test]
     fn an_agent_cannot_reach_the_local_network() {
-        let public = Url::parse("https://example.com/").unwrap();
+        let public = [Url::parse("https://example.com/").unwrap()];
         for url in [
             "http://localhost:3000/",
             "http://127.0.0.1/",
@@ -124,7 +186,7 @@ mod tests {
 
     #[test]
     fn a_flow_may_test_the_local_site_it_starts_on_and_nothing_else_there() {
-        let start = Url::parse("http://localhost:3000/").unwrap();
+        let start = [Url::parse("http://localhost:3000/").unwrap()];
         assert!(agent_may_load(&Url::parse("http://localhost:3000/login").unwrap(), &start));
         assert!(!agent_may_load(&Url::parse("http://localhost:9200/").unwrap(), &start));
     }

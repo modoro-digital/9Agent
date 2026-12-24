@@ -59,3 +59,11 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - 2026-12-24: Second review. Popups keep the limits of the agent's tab, an element is checked again when the cursor
   arrives, and error text from a page no longer reaches the model. The redirect and name-lookup gaps above stay open:
   closing them needs a filtering proxy between Servo and the network, which should come before daily unattended runs.
+- 2026-12-24: MCP server (`9agent mcp`, stdio, official Rust SDK), tested by a separate client over the real protocol:
+  three tabs in parallel, a busy tab, a cancelled step, refused addresses and fields, saved flows, a minimised window.
+  Codex CLI, signed in with ChatGPT, opened two tabs and followed a link by itself. Claude Code connected, but could not
+  run in the test because its CLI was not signed in there.
+- 2026-12-24: Element numbers are never reused in a tab, and an element whose words changed is refused. Confirmed in
+  Servo: before, an old number could point at a different button. Still unseen by agents: iframes and shadow DOM.
+- Next, by the owner's direction: GPT through the Codex CLI inside 9Agent, a step editor for flows, schedules, and a
+  shared library of flows. Everything the user builds, runs or shares is called a Flow. 9Agent must keep working alone.
