@@ -22,6 +22,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::{self, Action, ToolCall};
+use crate::app::NO_TAB;
 use crate::bots::{self, Bot};
 use crate::branch;
 use crate::door::LetIn;
@@ -59,6 +60,15 @@ pub struct Question {
     pub options: &'static [&'static str],
     /// The number of the option.
     pub reply: oneshot::Sender<usize>,
+}
+
+/// A tab of an agent outside 9Flow.
+pub struct OpenTab {
+    pub id: u64,
+    /// The bot's id.
+    pub bot: String,
+    /// What agents are told about it.
+    pub line: String,
 }
 
 /// One visit of one agent.
@@ -107,18 +117,25 @@ impl Server {
             "run_flow" => return self.run_flow(text("flow")?, &args).await,
             "schedule_flow" => return self.schedule_flow(text("flow")?, &args).await,
             "flow_status" => {
-                let runs = self.runs(None).await?;
-                return Ok(
-                    json!({"running": runs, "earlier": earlier(args.get("flow").and_then(Value::as_str))?}).to_string()
-                );
+                let flow = args.get("flow").and_then(Value::as_str).map(find).transpose()?;
+                if let Some(flow) = &flow {
+                    self.use_bot(&owner(flow)?).await?;
+                }
+                let mut runs = self.runs(None).await?;
+                runs.retain(|r| r["bot"].as_str().is_some_and(|b| self.may_use(b)));
+                return Ok(json!({"running": runs, "earlier": self.earlier(flow)?}).to_string());
             }
             "list_tabs" => {
                 let tabs = self.ask_app(AppEvent::ListTabs).await?;
-                return Ok(if tabs.is_empty() { "No tabs are open.".into() } else { tabs });
+                let lines: Vec<_> = tabs.into_iter().filter(|t| self.may_use(&t.bot)).map(|t| t.line).collect();
+                return Ok(if lines.is_empty() { "No tabs are open.".into() } else { lines.join("\n") });
             }
             _ => {}
         }
         let tab = args.get("tab").and_then(Value::as_u64).ok_or("\"tab\" must be a number from open_tab")?;
+        // Another agent may have opened it, with a bot this one was not allowed to use.
+        let open = self.ask_app(AppEvent::ListTabs).await?.into_iter().find(|t| t.id == tab).ok_or(NO_TAB)?;
+        self.use_bot(bots::load(Path::new(""))?.get(&open.bot).ok_or(NO_TAB)?).await?;
         match name {
             "close_tab" => return self.ask_app(|reply| AppEvent::CloseTab { tab, reply }).await?,
             "learn_fields" => return self.learn_fields(tab, args.get("rows").cloned().unwrap_or_default()).await,
@@ -159,18 +176,36 @@ impl Server {
     /// Letting an agent in is for the main bot. Each other one is there to keep its accounts apart, so it takes a yes of its
     /// own.
     async fn use_bot(&self, bot: &Bot) -> Result<(), String> {
-        let who = self.who();
-        // No name of an agent has a line break in it, see `plain`.
-        let key = format!("{who}\n{}", bot.id);
-        if bot.id == bots::MAIN || self.let_in.lock().expect("never held across a panic").contains(&key) {
+        if self.may_use(&bot.id) {
             return Ok(());
         }
-        let text = format!("\"{who}\" wants to use the bot \"{}\", with its sign-ins.", bot.name);
+        let text = format!("\"{}\" wants to use the bot \"{}\", with its sign-ins.", self.who(), bot.name);
         if self.ask_person(text, &["Allow until I quit 9Flow", "Don't allow"]).await? != 0 {
             return Err("The person did not let you use this bot. Do not try again.".into());
         }
-        self.let_in.lock().expect("never held across a panic").insert(key);
+        self.let_in.lock().expect("never held across a panic").insert(self.key(&bot.id));
         Ok(())
+    }
+
+    fn may_use(&self, bot: &str) -> bool {
+        bot == bots::MAIN || self.let_in.lock().expect("never held across a panic").contains(&self.key(bot))
+    }
+
+    /// No name of an agent has a line break in it, see `plain`.
+    fn key(&self, bot: &str) -> String {
+        format!("{}\n{bot}", self.who())
+    }
+
+    /// The last runs of this flow, or of all with bots it may use.
+    fn earlier(&self, flow: Option<Flow>) -> Result<Vec<Value>, String> {
+        let file = flow.and_then(|f| f.path).and_then(|p| std::path::absolute(p).ok());
+        let (bots, runs) = (bots::load(Path::new(""))?, history::load(Path::new("")));
+        let mine = |r: &&history::Run| {
+            file.as_ref().is_none_or(|f| r.flow == *f) && self.may_use(&bots.of(&r.flow).id)
+        };
+        let mut all: Vec<_> = runs.iter().rev().filter(mine).take(5).filter_map(|r| serde_json::to_value(r).ok()).collect();
+        all.iter_mut().for_each(mark);
+        Ok(all)
     }
 
     async fn ask_person(&self, text: String, options: &'static [&'static str]) -> Result<usize, String> {
@@ -322,7 +357,8 @@ impl Server {
 
     async fn run_flow(&self, name: &str, args: &Map<String, Value>) -> Result<String, String> {
         let mut flow = find(name)?;
-        self.use_bot(&owner(&flow)?).await?;
+        let bot = owner(&flow)?;
+        self.use_bot(&bot).await?;
         flow.permissions = flow.permissions.within(&self.limits.permissions)?;
         // The person's yes was for their own runs. An agent could start this one again and again.
         flow.approvals = Default::default();
@@ -340,7 +376,7 @@ impl Server {
             self.check(&crate::web_url(&spec.start)?)?;
         }
         let by = self.who();
-        let tabs = self.ask_app(|reply| AppEvent::RunFlow { flow: flow.into(), by, reply }).await??;
+        let tabs = self.ask_app(|reply| AppEvent::RunFlow { flow: flow.into(), bot: bot.id, by, reply }).await??;
         let wait = Duration::from_secs(args.get("wait_seconds").and_then(Value::as_u64).unwrap_or(WAIT));
         let since = Instant::now();
         loop {
@@ -528,15 +564,6 @@ fn passed(flow: &Flow) -> bool {
         of_it.next().is_some_and(|r| r.version == version && since(r) && r.error.is_none())
     };
     flow.agents.iter().all(worked)
-}
-
-fn earlier(flow: Option<&str>) -> Result<Vec<Value>, String> {
-    let file = flow.map(find).transpose()?.and_then(|f| f.path).and_then(|p| std::path::absolute(p).ok());
-    let runs = history::load(Path::new(""));
-    let runs = runs.iter().rev().filter(|r| file.as_ref().is_none_or(|f| r.flow == *f)).take(5);
-    let mut all: Vec<_> = runs.filter_map(|r| serde_json::to_value(r).ok()).collect();
-    all.iter_mut().for_each(mark);
-    Ok(all)
 }
 
 /// What a run says in its own words may repeat those of a website, such as the name of a button.

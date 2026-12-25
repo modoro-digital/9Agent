@@ -65,7 +65,7 @@ const HOME: &str = "https://duckduckgo.com/";
 const MODEL: &str = "claude-opus-5-6";
 /// Each tab holds a page and its picture in memory.
 const TABS_MAX: usize = 12;
-const NO_TAB: &str = "You have no tab with that number. It may have been closed.";
+pub const NO_TAB: &str = "You have no tab with that number. It may have been closed.";
 /// The name under which scheduled runs are written down.
 const SCHEDULE: &str = "schedule";
 /// And under which those the person started are.
@@ -272,8 +272,15 @@ impl ApplicationHandler<AppEvent> for App {
                 });
                 let _ = reply.send(result);
             }
-            AppEvent::RunFlow { flow, by, reply } => {
-                let _ = reply.send(b.run_flow(*flow, &by, &self.runtime, &self.proxy));
+            AppEvent::RunFlow { flow, bot, by, reply } => {
+                // The person may have given it to another bot since the agent was allowed.
+                let same = |all: bots::Bots| flow.path.as_ref().is_some_and(|p| all.of(p).id == bot);
+                let result = match bots::load(Path::new("")).map(same) {
+                    Ok(true) => b.run_flow(*flow, &by, &self.runtime, &self.proxy),
+                    Ok(false) => Err("The person gave this flow to another bot in the meantime. Try again.".into()),
+                    Err(e) => Err(e),
+                };
+                let _ = reply.send(result);
                 b.show_agents();
             }
             AppEvent::RunState { tabs, reply } => drop(reply.send(b.run_state(tabs))),
@@ -310,9 +317,10 @@ impl ApplicationHandler<AppEvent> for App {
                 let tabs = b.tabs.iter().filter_map(|t| {
                     let agent = t.agent.as_ref().filter(|a| a.task.is_none())?;
                     let url = t.webview.url().map(|u| u.to_string()).unwrap_or_default();
-                    Some(format!("Tab {} ({}): {url}", t.id, agent.name))
+                    let line = format!("Tab {} ({}): {url}", t.id, agent.name);
+                    Some(crate::mcp::OpenTab { id: t.id, bot: t.bot.clone(), line })
                 });
-                let _ = reply.send(tabs.collect::<Vec<_>>().join("\n"));
+                let _ = reply.send(tabs.collect());
             }
             AppEvent::CloseTab { tab, reply } => {
                 let result = if b.outside_tab(tab).is_some() {
@@ -1156,7 +1164,7 @@ impl Browser {
             };
             let error = if let State::Failed(e) = &agent.state { Some(e) } else { None };
             let report = if let State::Done(Some(path)) = &agent.state { std::path::absolute(path).ok() } else { None };
-            Some(json!({"tab": t.id, "flow": agent.flow_name, "agent": agent.name, "state": state, "needs": needs,
+            Some(json!({"tab": t.id, "bot": t.bot, "flow": agent.flow_name, "agent": agent.name, "state": state, "needs": needs,
                 "error": error, "report": report, "cost": agent.cost, "log": agent.log}))
         };
         match tabs {

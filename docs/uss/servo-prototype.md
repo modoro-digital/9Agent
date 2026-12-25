@@ -281,3 +281,7 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Memory: the same five pages 515 MB, Chrome 651 MB. A further bot takes about 11 MB more than a further tab.
   - Not tested: signing in to real accounts with two bots, and Windows.
   - Not built, open with the owner: moving bots between computers. A Google sign-in for that was advised against.
+- 2026-12-25: Nineteenth review. The person's yes for a bot counts for every way to it: an agent without it does not see the
+  tabs and runs of that bot, and cannot read, use or close such a tab. A flow given to another bot during the question does not
+  run. A new bot never gets the id of a removed one. Tested with two agents, one of them allowed. As before, agents are told
+  apart only by the name they give.

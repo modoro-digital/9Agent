@@ -94,10 +94,12 @@ pub enum AppEvent {
         limits: limits::Shared,
         reply: oneshot::Sender<Result<u64, String>>,
     },
-    ListTabs(oneshot::Sender<String>),
+    ListTabs(oneshot::Sender<Vec<mcp::OpenTab>>),
     /// Answers with its tabs once it has started.
     RunFlow {
         flow: Box<flow::Flow>,
+        /// The id of the bot the agent may run it with.
+        bot: String,
         by: String,
         reply: oneshot::Sender<Result<Vec<u64>, String>>,
     },
