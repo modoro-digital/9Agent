@@ -200,6 +200,10 @@ pub struct Tab {
     /// The id of the bot whose sign-ins it uses.
     pub bot: String,
     pub screen: Rc<Screen>,
+    /// The website's own.
+    pub icon: Option<egui::TextureHandle>,
+    /// Opened by the person without an address. As long as it stays empty, 9Flow draws `home.rs` there.
+    pub home: bool,
     /// For the view of all tabs, and only while that shows.
     pub small: Option<(OffscreenRenderingContext, Instant)>,
     pub agent: Option<AgentInfo>,
@@ -231,6 +235,8 @@ impl Tab {
             webview,
             bot,
             screen,
+            icon: None,
+            home: false,
             small: None,
             agent: None,
             cursor,
@@ -246,6 +252,10 @@ impl Tab {
             pace,
             due: None,
         }
+    }
+
+    pub fn is_home(&self) -> bool {
+        self.home && self.webview.url().is_none_or(|u| u.as_str() == "about:blank")
     }
 
     pub fn title(&self) -> String {

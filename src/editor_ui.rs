@@ -11,16 +11,14 @@ use egui::{
 use crate::branch;
 use crate::editor::{Chosen, Cmd, Editor, Held, name};
 use crate::flow::{Kind, Step, WAIT_MAX};
-use crate::tab::Tab;
-use crate::ui::{self, BAD, BG, BLUE, GOOD, MUTED, PANEL, RAISED, Shell, TEXT, VIOLET, WARN, short};
+use crate::look;
+use crate::ui::{self, Shell, short};
 
 const CARD: f32 = 264.;
 /// Room for the line and the plus between two steps.
 const GAP: f32 = 46.;
 const HEAD: f32 = 48.;
 const LANE_GAP: f32 = 24.;
-const LINE: Color32 = Color32::from_rgb(74, 69, 145);
-const FAINT: Color32 = Color32::from_rgb(201, 198, 236);
 const LANES: [Color32; 5] = [
     Color32::from_rgb(224, 85, 154),
     Color32::from_rgb(217, 129, 43),
@@ -41,28 +39,15 @@ const KINDS: [(Kind, &str); 9] = [
     (Kind::Parallel, "Several agents, one tab each"),
 ];
 
-pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
+pub fn draw(ui: &mut Ui, shell: &mut Shell) {
     let Some(editor) = &mut shell.editor else {
         shell.editing_flow = false;
         return;
     };
-    let bar = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 7));
+    let bar = Frame::new().fill(look::panel()).inner_margin(Margin::symmetric(10, 7));
     let (mut back, mut discard, mut cmds) = (false, false, vec![]);
     Panel::top("editor head").frame(bar).show_inside(ui, |ui| head(ui, editor, &mut back, &mut discard, &mut cmds));
-    // What an agent asks is in the panel this screen covers.
-    let needy = tabs.iter().find(|t| t.waits_for_person()).map(|t| t.id);
-    if needy.is_some() || !shell.questions.is_empty() {
-        Panel::top("editor needs").frame(bar.fill(RAISED)).show_inside(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(WARN, "An agent is waiting for you.");
-                if ui.button("Show").clicked() {
-                    back = true;
-                    shell.cmds.extend(needy.map(ui::Cmd::Select));
-                }
-            });
-        });
-    }
-    let side = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 10));
+    let side = Frame::new().fill(look::panel()).inner_margin(Margin::symmetric(10, 10));
     Panel::left("editor kinds").exact_size(210.).frame(side).show_inside(ui, |ui| kinds(ui, editor));
     Panel::right("editor details").exact_size(350.).frame(side).show_inside(ui, |ui| {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match editor.chosen {
@@ -110,7 +95,7 @@ fn head(ui: &mut Ui, e: &mut Editor, back: &mut bool, discard: &mut bool, cmds: 
             }
         }
         let before = e.flow.clone();
-        let field = ui.add(TextEdit::singleline(&mut e.flow.name).desired_width(280.).margin(Margin::symmetric(10, 6)));
+        let field = ui.add(look::entry(&mut e.flow.name).desired_width(280.));
         if field.changed() {
             e.typed(field.id, before);
         }
@@ -129,20 +114,20 @@ fn head(ui: &mut Ui, e: &mut Editor, back: &mut bool, discard: &mut bool, cmds: 
         if ui.add_enabled(ready && changed, Button::new("Save")).clicked() {
             cmds.push(Cmd::Save { run: false });
         }
-        let run = Button::new(RichText::new("Save and run").color(TEXT)).fill(VIOLET);
+        let run = Button::new(RichText::new("Save and run").color(Color32::WHITE)).fill(look::accent());
         if ui.add_enabled(ready, run).on_hover_text("Runs it in real tabs, where you can watch").clicked() {
             cmds.push(Cmd::Save { run: true });
         }
         match (&problem, &e.note) {
-            (Some(why), _) => drop(ui.colored_label(WARN, format!("Not ready yet: {why}"))),
-            (None, Some(Err(why))) => drop(ui.colored_label(BAD, why)),
-            (None, Some(Ok(done))) if !changed => drop(ui.colored_label(GOOD, done)),
+            (Some(why), _) => drop(ui.colored_label(look::warn(), format!("Not ready yet: {why}"))),
+            (None, Some(Err(why))) => drop(ui.colored_label(look::bad(), why)),
+            (None, Some(Ok(done))) if !changed => drop(ui.colored_label(look::good(), done)),
             _ => {}
         }
     });
     if e.leaving && changed {
         ui.horizontal(|ui| {
-            ui.colored_label(WARN, "This flow has changes that are not saved.");
+            ui.colored_label(look::warn(), "This flow has changes that are not saved.");
             if ui.button("Keep them for later").clicked() {
                 e.leaving = false;
                 *back = true;
@@ -161,7 +146,7 @@ fn kinds(ui: &mut Ui, e: &mut Editor) {
     for (kind, about) in KINDS {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.), Sense::click_and_drag());
         if response.hovered() {
-            ui.painter().rect_filled(rect, 9., RAISED);
+            ui.painter().rect_filled(rect, 9., look::raised());
         }
         tile(ui, rect.left_center() + Vec2::new(22., 0.), kind);
         ui.painter().text(
@@ -169,7 +154,7 @@ fn kinds(ui: &mut Ui, e: &mut Editor) {
             Align2::LEFT_CENTER,
             name(kind),
             FontId::proportional(14.),
-            TEXT,
+            look::ink(),
         );
         let response = response.on_hover_text(about).on_hover_cursor(CursorIcon::Grab);
         if response.clicked() {
@@ -209,29 +194,29 @@ fn size_of(steps: &[Step], ix: usize) -> Vec2 {
 fn tags(step: &Step) -> Vec<(String, Color32)> {
     let mut out = vec![];
     if !step.notes.is_empty() {
-        out.push((format!("Note: {}", step.notes.replace('\n', " ")), WARN));
+        out.push((format!("Note: {}", step.notes.replace('\n', " ")), look::warn()));
     }
     if step.ask_first {
-        out.push(("Asks you first".into(), Color32::from_rgb(185, 168, 255)));
+        out.push(("Asks you first".into(), look::link()));
     }
     if step.may_fail {
-        out.push(("Goes on if it does not work".into(), MUTED));
+        out.push(("Goes on if it does not work".into(), look::muted()));
     }
     let learned = step.repeats() && matches!(step.kind, Kind::Do | Kind::Read | Kind::Fill);
     if learned {
-        out.push(("Repeats without AI".into(), GOOD));
+        out.push(("Repeats without AI".into(), look::good()));
     }
     out
 }
 
 fn text_of(step: &Step) -> (String, Color32) {
     match step.kind {
-        Kind::Open => (step.url.clone().unwrap_or(step.prompt.clone()), FAINT),
-        Kind::Wait => (format!("{} minutes", step.minutes.unwrap_or_default()), FAINT),
+        Kind::Open => (step.url.clone().unwrap_or(step.prompt.clone()), look::muted()),
+        Kind::Wait => (format!("{} minutes", step.minutes.unwrap_or_default()), look::muted()),
         Kind::Do | Kind::Read | Kind::Fill | Kind::Ask if step.prompt.trim().is_empty() => {
-            ("Needs instructions".into(), BAD)
+            ("Needs instructions".into(), look::bad())
         }
-        _ => (step.prompt.replace('\n', " "), FAINT),
+        _ => (step.prompt.replace('\n', " "), look::muted()),
     }
 }
 
@@ -253,7 +238,7 @@ struct Canvas<'a> {
 
 fn canvas(ui: &mut Ui, e: &mut Editor) {
     let area = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(area, 0., BG);
+    ui.painter().rect_filled(area, 0., look::field());
     let whole = size(&e.flow.steps, 0, e.flow.steps.len());
     if e.view != Rect::ZERO && e.room != area.size() {
         // The window changed its size, and the flow keeps its own.
@@ -332,13 +317,13 @@ fn canvas(ui: &mut Ui, e: &mut Editor) {
         Align2::LEFT_BOTTOM,
         hint,
         FontId::proportional(12.),
-        MUTED,
+        look::muted(),
     );
 }
 
 impl Canvas<'_> {
     fn line(&self, from: Pos2, to: Pos2) {
-        self.ui.painter().line_segment([from, to], Stroke::new(2.0_f32, LINE));
+        self.ui.painter().line_segment([from, to], Stroke::new(2.0_f32, look::mark()));
     }
 
     fn text(&self, at: Pos2, width: f32, text: &str, size: f32, color: Color32) {
@@ -352,17 +337,17 @@ impl Canvas<'_> {
     fn start(&mut self, high: f32) -> f32 {
         let rect = Rect::from_min_size(Pos2::new(-CARD / 2., 0.), Vec2::new(CARD, 50.));
         let response = self.ui.interact(rect, Id::new("start card"), Sense::click());
-        let edge = if self.editor.chosen == Chosen::Flow { TEXT } else { Color32::TRANSPARENT };
+        let edge = if self.editor.chosen == Chosen::Flow { look::ink() } else { Color32::TRANSPARENT };
         let p = self.ui.painter();
         p.rect(rect, 14., Color32::from_rgb(36, 88, 196), Stroke::new(2.0_f32, edge), StrokeKind::Inside);
-        self.text(rect.min + Vec2::new(14., 8.), CARD - 28., "Start", 15., TEXT);
+        self.text(rect.min + Vec2::new(14., 8.), CARD - 28., "Start", 15., Color32::WHITE);
         let about = "Schedule, rules and report";
-        self.text(rect.min + Vec2::new(14., 28.), CARD - 28., about, 12.5, FAINT);
+        self.text(rect.min + Vec2::new(14., 28.), CARD - 28., about, 12.5, Color32::from_rgb(226, 232, 255));
         if response.clicked() {
             self.chosen = Some(Chosen::Flow);
         }
         let end = Pos2::new(0., rect.bottom() + high + 14.);
-        self.ui.painter().text(end, Align2::CENTER_CENTER, "End of the flow", FontId::proportional(13.), MUTED);
+        self.ui.painter().text(end, Align2::CENTER_CENTER, "End of the flow", FontId::proportional(13.), look::muted());
         rect.bottom()
     }
 
@@ -402,17 +387,20 @@ impl Canvas<'_> {
                     self.drop = Some((far, at, middle));
                 }
             }
-            self.ui.painter().circle(middle, 9., BG, Stroke::new(2.0_f32, VIOLET));
+            self.ui.painter().circle(middle, 9., look::field(), Stroke::new(2.0_f32, look::accent()));
             return;
         }
         let rect = Rect::from_center_size(middle, Vec2::splat(28.));
         let response = self.ui.interact(rect, Id::new(("gap", at, top.x as i32)), Sense::click());
         let on = response.hovered();
-        let (fill, edge) = if on { (VIOLET, VIOLET) } else { (BG, LINE) };
+        let (fill, edge) = if on { (look::accent(), look::accent()) } else { (look::field(), look::mark()) };
         let p = self.ui.painter();
         p.circle(middle, 12., fill, Stroke::new(2.0_f32, edge));
         for arm in [Vec2::new(5., 0.), Vec2::new(0., 5.)] {
-            p.line_segment([middle - arm, middle + arm], Stroke::new(2.0_f32, TEXT));
+            p.line_segment(
+                [middle - arm, middle + arm],
+                Stroke::new(2.0_f32, if on { Color32::WHITE } else { look::ink() }),
+            );
         }
         egui::Popup::menu(&response).show(|ui| {
             for (kind, about) in KINDS {
@@ -432,11 +420,11 @@ impl Canvas<'_> {
         let held =
             matches!(self.editor.held, Some(Held::Step(h)) if (h..=branch::last_of(self.steps, h)).contains(&ix));
         let edge = match () {
-            () if self.editor.chosen == Chosen::Step(ix) => TEXT,
-            () if response.hovered() => VIOLET,
-            () => Color32::TRANSPARENT,
+            () if self.editor.chosen == Chosen::Step(ix) => look::ink(),
+            () if response.hovered() => look::accent(),
+            () => look::line(),
         };
-        let fill = if held { PANEL } else { RAISED };
+        let fill = if held { look::panel() } else { look::card() };
         self.ui.painter().rect(rect, 14., fill, Stroke::new(2.0_f32, edge), StrokeKind::Inside);
         if self.editor.chosen == Chosen::Step(ix) {
             self.at = Some(rect);
@@ -446,7 +434,7 @@ impl Canvas<'_> {
         let title = if step.name.is_empty() { name(step.kind) } else { &step.name };
         // The number the log and messages use.
         let title = if ix == 0 { title.to_owned() } else { format!("{}. {title}", self.editor.number(ix)) };
-        self.text(Pos2::new(left, rect.top() + 9.), CARD - 64., &title, 14.5, TEXT);
+        self.text(Pos2::new(left, rect.top() + 9.), CARD - 64., &title, 14.5, look::ink());
         let (text, color) = text_of(step);
         self.text(Pos2::new(left, rect.top() + 31.), CARD - 64., &text, 12.5, color);
         for (n, (tag, color)) in tags.iter().enumerate() {
@@ -478,16 +466,16 @@ impl Canvas<'_> {
             x += wide.x + LANE_GAP;
             middles.push(middle);
             let last = split && n + 1 == paths.len();
-            let color = if last { MUTED } else { LANES[n % LANES.len()] };
+            let color = if last { look::muted() } else { LANES[n % LANES.len()] };
             self.line(Pos2::new(middle, bar), Pos2::new(middle, bar + 6.));
             let rect = Rect::from_min_size(Pos2::new(middle - CARD / 2., bar + 4.), Vec2::new(CARD, HEAD - 4.));
             let response = self.ui.interact(rect, Id::new(("path", path.start)), Sense::click());
             let on = self.editor.chosen == Chosen::Step(path.start);
-            let fill = if response.hovered() || on { PANEL } else { BG };
-            let edge = if on { TEXT } else { color };
+            let fill = if response.hovered() || on { look::panel() } else { look::field() };
+            let edge = if on { look::ink() } else { color };
             self.ui.painter().rect(rect, 12., fill, Stroke::new(2.0_f32, edge), StrokeKind::Inside);
             let step = &self.steps[path.start];
-            self.text(rect.min + Vec2::new(12., 5.), CARD - 24., &step.name, 14., TEXT);
+            self.text(rect.min + Vec2::new(12., 5.), CARD - 24., &step.name, 14., look::ink());
             let (when, color) = condition(step, split, last);
             self.text(rect.min + Vec2::new(12., 24.), CARD - 24., &when, 12., color);
             if response.clicked() {
@@ -517,7 +505,7 @@ impl Canvas<'_> {
         let (Some(held), Some(pointer)) = (self.editor.held, self.pointer) else { return };
         if let Some((_, _, at)) = self.drop {
             let rect = Rect::from_center_size(at, Vec2::new(230., 34.));
-            self.ui.painter().rect(rect, 12., VIOLET, Stroke::new(2.0_f32, Color32::WHITE), StrokeKind::Inside);
+            self.ui.painter().rect(rect, 12., look::accent(), Stroke::new(2.0_f32, Color32::WHITE), StrokeKind::Inside);
             let text = "Put it here";
             self.ui.painter().text(at, Align2::CENTER_CENTER, text, FontId::proportional(13.), Color32::WHITE);
         }
@@ -528,7 +516,7 @@ impl Canvas<'_> {
         let galley = self.ui.painter().layout_no_wrap(short(text, 34), FontId::proportional(14.), Color32::WHITE);
         let at = pointer + Vec2::new(14., -14.);
         let rect = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(10., 7.));
-        self.ui.painter().rect_filled(rect, 12., BLUE);
+        self.ui.painter().rect_filled(rect, 12., look::sky());
         self.ui.painter().galley(at, galley, Color32::WHITE);
         self.ui.ctx().request_repaint();
     }
@@ -536,17 +524,17 @@ impl Canvas<'_> {
 
 fn condition(path: &Step, split: bool, last: bool) -> (String, Color32) {
     match (&path.shows, &path.url) {
-        _ if last => ("When nothing else fits".into(), MUTED),
-        (Some(words), _) if split => (format!("Page shows \"{words}\""), FAINT),
-        _ if split && path.prompt.trim().is_empty() => ("Say when to take it".into(), BAD),
-        _ if split => (path.prompt.replace('\n', " "), FAINT),
-        (_, Some(url)) => (url.clone(), FAINT),
-        _ => ("Begins on the same page".into(), MUTED),
+        _ if last => ("When nothing else fits".into(), look::muted()),
+        (Some(words), _) if split => (format!("Page shows \"{words}\""), look::muted()),
+        _ if split && path.prompt.trim().is_empty() => ("Say when to take it".into(), look::bad()),
+        _ if split => (path.prompt.replace('\n', " "), look::muted()),
+        (_, Some(url)) => (url.clone(), look::muted()),
+        _ => ("Begins on the same page".into(), look::muted()),
     }
 }
 
 fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.).color(MUTED));
+    ui.label(RichText::new(text).size(12.).color(look::muted()));
 }
 
 /// A field with its title, which one undo takes back as a whole.
@@ -580,7 +568,7 @@ fn whole(ui: &mut Ui, e: &mut Editor) {
 
 fn check(ui: &mut Ui, e: &mut Editor, text: &str, about: &str, of: impl Fn(&mut Editor) -> &mut bool) {
     let mut on = *of(e);
-    if ui.checkbox(&mut on, text).on_hover_text(about).changed() {
+    if look::check(ui, &mut on, text).on_hover_text(about).changed() {
         e.change(|e| *of(e) = on);
     }
 }
@@ -661,7 +649,7 @@ fn details(ui: &mut Ui, e: &mut Editor, ix: usize) {
     if matches!(kind, Kind::Do | Kind::Read | Kind::Fill) {
         ui.add_space(8.);
         if e.flow.steps[ix].repeats() {
-            ui.colored_label(GOOD, "Repeats without AI, the way it was learned.");
+            ui.colored_label(look::good(), "Repeats without AI, the way it was learned.");
             hint(ui, "If you change the instructions or notes, the AI does it once more and learns it again.");
         } else {
             hint(
@@ -676,7 +664,7 @@ fn details(ui: &mut Ui, e: &mut Editor, ix: usize) {
             if kind != Kind::Send && ui.button("Duplicate").clicked() {
                 e.copy(ix);
             }
-            if kind != Kind::Send && ui.button(RichText::new("Delete").color(BAD)).clicked() {
+            if kind != Kind::Send && ui.button(RichText::new("Delete").color(look::bad())).clicked() {
                 e.remove(ix);
             }
         });
@@ -718,7 +706,7 @@ fn path(ui: &mut Ui, e: &mut Editor, ix: usize) {
         hint(ui, "Leave it empty to begin on the page the flow is on.");
     }
     ui.add_space(12.);
-    let delete = Button::new(RichText::new("Delete").color(BAD));
+    let delete = Button::new(RichText::new("Delete").color(look::bad()));
     if ui.add_enabled(paths.len() > 2 && !last, delete).clicked() {
         e.remove(ix);
     }

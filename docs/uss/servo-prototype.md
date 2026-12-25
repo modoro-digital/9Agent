@@ -298,3 +298,13 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Not tested by clicks: macOS's own windows for choosing files, and the Keychain question after an update.
   - Known: 9Flow has no signature of a registered developer yet, so macOS asks for the Keychain again after each new build.
   - Memory: the same five pages 531 MB, Chrome 541 MB in this run, in which BBC News had not finished loading in Chrome.
+- 2026-12-25: New look, because the owner found that the window did not look like a browser. Tabs are in the title bar beside
+  macOS's buttons, bots are where other browsers have the person's picture, flows open at the right only on demand, and a new
+  tab is a page of 9Flow's own (`src/look.rs`, `src/bar.rs`, `src/home.rs`, `src/title_bar.rs`). Light and dark follow the system.
+  - Fixed on the way: a tab showed parts of the window on black until its page was drawn; an address half typed was lost when
+    another app came to the front.
+  - Websites stay light. The engine gives pages that name no colors white text in dark, but leaves their floor white.
+  - Tested in the running window with simulated clicks and typing, in light and dark: new tab, search, address, closing tabs,
+    bot menu, flows, settings, chat, flow editor, all tabs, a flow that waits. macOS's three buttons are in the row of tabs, and
+    clicks on tabs reach 9Flow.
+  - Not tested: moving the window with a real mouse, full screen, and Windows.

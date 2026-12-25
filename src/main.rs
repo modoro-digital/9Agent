@@ -2,9 +2,10 @@
 //!
 //! main.rs   start-up          app.rs   window, tabs, input
 //! tab.rs    one page + one agent's cursor and current action
-//! agent.rs  model loop        flow.rs  flow files       ui.rs  toolbar and agent panel
+//! agent.rs  model loop        flow.rs  flow files       ui.rs  the panel beside the page
 //! codex.rs  GPT through the Codex CLI
 //! teach.rs  learning a flow from chat   replay.rs repeating it without a model
+//! bar.rs    tabs, toolbar, menus   home.rs a new tab   look.rs colors, font and icons   title_bar.rs window buttons (macOS)
 //! chat.rs  the chat window and bubble
 //! keychain.rs the saved API keys and the key for sign-ins (macOS)
 //! motion.rs how the cursor moves and types
@@ -27,6 +28,7 @@ mod app;
 mod approvals;
 #[cfg(target_os = "macos")]
 mod background;
+mod bar;
 mod beside;
 mod blocklist;
 mod bot_file;
@@ -49,11 +51,13 @@ mod editor_ui;
 mod flow;
 mod guard;
 mod history;
+mod home;
 #[cfg(target_os = "macos")]
 mod keychain;
 mod limits;
 #[cfg(target_os = "macos")]
 mod login;
+mod look;
 mod mcp;
 mod memory;
 mod motion;
@@ -73,6 +77,8 @@ mod share_ui;
 mod shell_path;
 mod tab;
 mod teach;
+#[cfg(target_os = "macos")]
+mod title_bar;
 mod ui;
 #[cfg(target_os = "macos")]
 mod vault;

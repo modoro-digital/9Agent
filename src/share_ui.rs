@@ -2,11 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{RichText, TextEdit, Ui};
+use egui::{RichText, Ui};
 
 use crate::flow::Flow;
+use crate::look;
 use crate::share::{self, Summary};
-use crate::ui::{GOOD, MUTED, WARN};
 
 pub enum Cmd {
     Set {
@@ -47,8 +47,8 @@ pub fn inputs(ui: &mut Ui, path: &Path, flow: &mut Flow, cmds: &mut Vec<Cmd>) {
     for input in &flow.inputs {
         let value = flow.values.entry(input.clone()).or_default();
         let empty = value.trim().is_empty();
-        ui.colored_label(if empty { WARN } else { MUTED }, input);
-        let field = TextEdit::singleline(value).id_salt((path, "input", input)).desired_width(f32::INFINITY);
+        ui.colored_label(if empty { look::warn() } else { look::muted() }, input);
+        let field = look::entry(value).id_salt((path, "input", input)).desired_width(f32::INFINITY);
         if ui.add(field.hint_text("Fill this in")).lost_focus() {
             cmds.push(Cmd::Set { flow: path.to_owned(), input: input.clone(), value: value.clone() });
         }
@@ -71,12 +71,12 @@ pub fn give(ui: &mut Ui, path: &Path, flow: &Flow, desk: &mut Desk, cmds: &mut V
         describe(ui, &share::summary(copy));
         ui.label(RichText::new("Let the other person fill in").strong());
         for input in &copy.inputs {
-            ui.colored_label(GOOD, input);
+            ui.colored_label(look::good(), input);
         }
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut desk.replace).hint_text("Hanoi").desired_width(100.));
+            ui.add(look::entry(&mut desk.replace).hint_text("Hanoi").desired_width(100.));
             ui.label("as");
-            ui.add(TextEdit::singleline(&mut desk.name).hint_text("City").desired_width(80.));
+            ui.add(look::entry(&mut desk.name).hint_text("City").desired_width(80.));
         });
         if ui.button("Replace everywhere").clicked() {
             desk.note = Some(share::make_input(copy, &desk.replace, desk.name.trim()).map(|n| {
@@ -131,7 +131,7 @@ pub fn take(ui: &mut Ui, desk: &mut Desk, cmds: &mut Vec<Cmd>) {
 pub fn describe(ui: &mut Ui, s: &Summary) {
     ui.label(format!("Opens: {}", s.sites.join(", ")));
     if s.inside {
-        ui.colored_label(WARN, "This is an address on your own computer or network.");
+        ui.colored_label(look::warn(), "This is an address on your own computer or network.");
     }
     if s.any_site {
         small(ui, "It may also follow links to any public site.");
@@ -140,10 +140,10 @@ pub fn describe(ui: &mut Ui, s: &Summary) {
         ui.label(format!("Types: {}", s.types.join(" | ")));
     }
     if !s.presses.is_empty() {
-        ui.colored_label(WARN, format!("Presses: {}", s.presses.join(", ")));
+        ui.colored_label(look::warn(), format!("Presses: {}", s.presses.join(", ")));
     }
     if !s.rules.is_empty() {
-        ui.colored_label(WARN, format!("Tells the AI before every step: {}", s.rules));
+        ui.colored_label(look::warn(), format!("Tells the AI before every step: {}", s.rules));
     }
     if s.sends {
         ui.label("Sends its report to a place that each person chooses.");
@@ -157,12 +157,12 @@ pub fn describe(ui: &mut Ui, s: &Summary) {
 
 pub fn note(ui: &mut Ui, note: Option<&Result<String, String>>) {
     match note {
-        Some(Ok(text)) => drop(ui.colored_label(GOOD, text)),
-        Some(Err(e)) => drop(ui.colored_label(WARN, e)),
+        Some(Ok(text)) => drop(ui.colored_label(look::good(), text)),
+        Some(Err(e)) => drop(ui.colored_label(look::warn(), e)),
         None => {}
     }
 }
 
 pub fn small(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.).color(MUTED));
+    ui.label(RichText::new(text).size(12.).color(look::muted()));
 }
