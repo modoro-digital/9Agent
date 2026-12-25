@@ -1,28 +1,39 @@
-//! Keeps keys in the macOS Keychain: the API keys for Claude and Composio, only when the person asks for it, and the key that
+//! Keeps keys in the macOS Keychain: the API keys for models and Composio, only when the person asks for it, and the key that
 //! encrypts sign-ins on this computer, which 9Flow makes itself.
 //!
 //! Left out on purpose: any other place to save a key, such as a file. Elsewhere the key is kept until you quit.
 
+use security_framework::item::{ItemClass, ItemSearchOptions};
 use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
 
+use crate::providers::Provider;
+
 const SERVICE: &str = "9Flow";
-const ACCOUNT: &str = "Claude API key";
 const COMPOSIO: &str = "Composio API key";
 const SIGN_INS: &str = "Key for sign-ins";
 /// errSecItemNotFound
 const NOT_FOUND: i32 = -25300;
 
-pub fn save(key: &str) -> Result<(), String> {
-    save_as(ACCOUNT, key)
+fn of(provider: Provider) -> String {
+    format!("{} API key", provider.name())
+}
+
+pub fn save(provider: Provider, key: &str) -> Result<(), String> {
+    save_as(&of(provider), key)
 }
 
 /// `None` if nothing was saved. macOS may ask the person first, for example after 9Flow was rebuilt.
-pub fn load() -> Result<Option<String>, String> {
-    load_as(ACCOUNT)
+pub fn load(provider: Provider) -> Result<Option<String>, String> {
+    load_as(&of(provider))
 }
 
-pub fn forget() -> Result<(), String> {
-    forget_as(ACCOUNT)
+pub fn forget(provider: Provider) -> Result<(), String> {
+    forget_as(&of(provider))
+}
+
+/// Without reading it, so macOS does not ask the person.
+pub fn has(provider: Provider) -> bool {
+    has_as(&of(provider))
 }
 
 pub fn save_composio(key: &str) -> Result<(), String> {
@@ -62,6 +73,12 @@ fn load_as(account: &str) -> Result<Option<String>, String> {
     }
 }
 
+fn has_as(account: &str) -> bool {
+    let mut search = ItemSearchOptions::new();
+    search.class(ItemClass::generic_password()).service(SERVICE).account(account).load_attributes(true);
+    search.search().is_ok_and(|found| !found.is_empty())
+}
+
 fn forget_as(account: &str) -> Result<(), String> {
     match delete_generic_password(SERVICE, account) {
         Err(e) if e.code() != NOT_FOUND => Err(e.to_string()),
@@ -82,8 +99,10 @@ mod tests {
         save_as(&account, "first").unwrap();
         save_as(&account, "not a real key").unwrap();
         let loaded = load_as(&account);
+        assert!(has_as(&account));
         forget_as(&account).unwrap();
         assert_eq!(loaded, Ok(Some("not a real key".into())));
+        assert!(!has_as(&account));
         assert_eq!(load_as(&account), Ok(None));
         assert_eq!(forget_as(&account), Ok(()));
     }

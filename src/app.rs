@@ -29,7 +29,7 @@ use winit::keyboard::{Key as WinitKey, NamedKey as WinitNamed};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{UserAttentionType, Window, WindowId};
 
-use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
+use crate::agent::{self, Action, Brain, End, Job, Kit, Msg};
 use crate::approvals;
 #[cfg(target_os = "macos")]
 use crate::background::Background;
@@ -40,6 +40,7 @@ use crate::bots::{self, Seat};
 use crate::bots_ui;
 use crate::branch;
 use crate::changes;
+use crate::codex_account;
 use crate::composio;
 use crate::editor::{self, Editor};
 use crate::flow::{self, Flow};
@@ -51,12 +52,14 @@ use crate::memory;
 use crate::pace::Pace;
 use crate::profile::{self, Profile};
 use crate::proof::{self, Proof};
+use crate::providers::{self, Provider};
 use crate::replay;
 use crate::schedule;
 use crate::screen::{self, Screen};
 use crate::send_ui;
 use crate::sends;
-use crate::settings::{self, Settings};
+use crate::settings;
+use crate::settings_ui;
 use crate::share;
 use crate::share_ui;
 use crate::tab::{self, AgentInfo, State, Tab, press_key};
@@ -66,7 +69,6 @@ use crate::{AppEvent, Start, Waker};
 
 /// Drawn by 9Flow itself, see `home.rs`.
 const HOME: &str = "about:blank";
-const MODEL: &str = "claude-opus-5-6";
 /// Each tab holds a page and its picture in memory.
 const TABS_MAX: usize = 12;
 pub const NO_TAB: &str = "You have no tab with that number. It may have been closed.";
@@ -264,6 +266,13 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Quit => event_loop.exit(),
             AppEvent::Composio(news) => b.shell.send.news(news),
+            AppEvent::Accounts(news) => {
+                let look = matches!(news, settings_ui::News::SignedIn(Ok(())));
+                b.shell.accounts.news(news);
+                if look {
+                    b.accounts(settings_ui::Cmd::Look, &self.runtime, &self.proxy);
+                }
+            }
             AppEvent::Picked(cmd) => b.command(cmd, &self.runtime, &self.proxy),
             AppEvent::Tried(result) => b.shell.send.note = Some(result),
             AppEvent::Show => b.show(true),
@@ -315,7 +324,8 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::AgentsAlways => {
-                let settings = Settings { agents_always: true, ..b.shell.settings.clone() };
+                let mut settings = b.shell.settings.clone();
+                settings.agents_always = true;
                 b.command(Cmd::SaveSettingsOfApp(settings), &self.runtime, &self.proxy);
             }
             AppEvent::FlowsChanged => b.reload(),
@@ -608,9 +618,6 @@ impl Browser {
         let codex = std::env::var_os("ANTHROPIC_API_KEY").is_none() && on_path("codex");
         let provider = settings.provider.unwrap_or(if codex { Provider::Codex } else { Provider::Claude });
         settings.provider = Some(provider);
-        if settings.claude_model.is_empty() {
-            settings.claude_model = MODEL.into();
-        }
         #[cfg(target_os = "macos")]
         let background = Background::start(proxy).map(Some).unwrap_or_else(|e| {
             take(format!("No icon in the menu bar: {e}"));
@@ -643,12 +650,8 @@ impl Browser {
             grid: false,
             history: None,
             active: 0,
-            key: String::new(),
-            key_note: String::new(),
-            model: settings.claude_model.clone(),
-            // Codex needs no key, so it is the better start for someone who has not set one.
-            provider,
-            gpt_model: settings.gpt_model.clone(),
+            preferences: None,
+            accounts: Default::default(),
             settings,
             #[cfg(target_os = "macos")]
             at_login: crate::login::is_on(),
@@ -836,7 +839,7 @@ impl Browser {
     fn select(&mut self, id: u64) {
         self.shell.active = id;
         self.shell.grid = false;
-        self.shell.history = None;
+        self.shell.uncover();
         if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
             self.shell.bot = tab.bot.clone();
         }
@@ -1545,17 +1548,21 @@ impl Browser {
         if let Some(step) = steps.iter().find(|s| s.kind == flow::Kind::Send && s.place.is_none()) {
             return Err(format!("\"{}\": {}.", step.name, replay::NO_PLACE));
         }
-        let (provider, key, name) = match self.model(needs_model) {
+        let model = match self.model(needs_model) {
             Err(e) if needs_model => return Err(e),
             // A flow from memory runs without one, and says so if it does need it after all.
-            other => other.unwrap_or((self.shell.provider, String::new(), String::new())),
+            other => other.unwrap_or_else(|_| replay::Model {
+                provider: self.provider(),
+                key: String::new(),
+                name: String::new(),
+                backup: None,
+            }),
         };
-        let model = replay::Model { provider, key, name };
         let brains: Result<Vec<_>, _> = match steps.is_empty() {
-            true => flow.agents.iter().map(|a| Brain::new(a, provider, &model.key, &model.name).map(Some)).collect(),
+            true => flow.agents.iter().map(|a| Brain::new(a, &model).map(Some)).collect(),
             false => Ok(vec![None]),
         };
-        let brains = brains.map_err(|e| format!("{e}. Add your key under Model in the 9Flow window."))?;
+        let brains = brains?;
         let many = flow.agents.len() > 1;
         let file = flow.path.as_ref().and_then(|p| std::path::absolute(p).ok());
         let before =
@@ -1595,6 +1602,7 @@ impl Browser {
                 first: 0,
                 parts,
                 halted: Default::default(),
+                acts: Default::default(),
             };
             let task = match brain {
                 Some(brain) => runtime.spawn(agent::run(job, brain, proxy.clone())),
@@ -1617,23 +1625,111 @@ impl Browser {
         Ok(tabs)
     }
 
+    fn provider(&self) -> Provider {
+        self.shell.settings.provider.unwrap_or(Provider::Claude)
+    }
+
     /// The person's choice of model, with the key it needs.
-    fn model(&self, needed: bool) -> Result<(Provider, String, String), String> {
-        let provider = self.shell.provider;
-        #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
-        let mut key = self.shell.key.trim().to_owned();
-        // Read only when a run needs it, because macOS may stop to ask the person.
-        #[cfg(target_os = "macos")]
-        if needed && provider == Provider::Claude && key.is_empty() && std::env::var_os("ANTHROPIC_API_KEY").is_none() {
-            key = crate::keychain::load()
-                .map_err(|e| format!("The saved key could not be read: {e}"))?
-                .unwrap_or_default();
+    fn model(&self, needed: bool) -> Result<replay::Model, String> {
+        let mut model = self.model_of(self.provider(), needed)?;
+        let backup = self.shell.settings.backup.filter(|b| *b != model.provider);
+        // Without it the flow still runs.
+        model.backup = backup.and_then(|b| self.model_of(b, needed).ok()).map(Box::new);
+        Ok(model)
+    }
+
+    fn model_of(&self, provider: Provider, needed: bool) -> Result<replay::Model, String> {
+        let model = self.shell.settings.model(provider);
+        if model.is_empty() && provider.usual_model().is_none() {
+            return Err(format!("Choose a model of {} in Settings, under AI models.", provider.name()));
         }
-        let model = match provider {
-            Provider::Claude => self.shell.model.trim(),
-            Provider::Codex => self.shell.gpt_model.trim(),
-        };
-        Ok((provider, key, model.to_owned()))
+        // Read only when a run needs it, because macOS may stop to ask the person.
+        let key = if needed { self.key(provider)? } else { self.typed_key(provider) };
+        Ok(replay::Model { provider, key, name: model, backup: None })
+    }
+
+    fn typed_key(&self, provider: Provider) -> String {
+        let typed = self.shell.accounts.keys.get(&provider).map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+        typed.or_else(|| provider.key_in_environment()).unwrap_or_default()
+    }
+
+    /// As typed, from the environment, or saved. Empty for a provider that needs none.
+    fn key(&self, provider: Provider) -> Result<String, String> {
+        let key = self.typed_key(provider);
+        if !key.is_empty() || provider.key().is_none() {
+            return Ok(key);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(key) =
+            crate::keychain::load(provider).map_err(|e| format!("The saved key could not be read: {e}"))?
+        {
+            return Ok(key);
+        }
+        // Claude has other ways in than a key, which its own library finds.
+        if provider == Provider::Claude {
+            return Ok(key);
+        }
+        Err(format!("No API key for {}. Add one in Settings, under AI models.", provider.name()))
+    }
+
+    fn accounts(&mut self, cmd: settings_ui::Cmd, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        use settings_ui::{Cmd, News};
+        let proxy = proxy.clone();
+        let tell = move |news| drop(proxy.send_event(AppEvent::Accounts(news)));
+        match cmd {
+            Cmd::Look => {
+                #[cfg(target_os = "macos")]
+                {
+                    let saved = Provider::ALL.into_iter().filter(|p| p.key().is_some() && crate::keychain::has(*p));
+                    self.shell.accounts.saved = saved.collect();
+                }
+                runtime.spawn(async move { tell(News::Gpt(codex_account::look().await)) });
+            }
+            Cmd::SignIn => {
+                let work = async move { tell(News::SignedIn(codex_account::sign_in(open_outside).await)) };
+                self.shell.accounts.signing_in = Some(runtime.spawn(work).abort_handle());
+            }
+            Cmd::StopSignIn => {
+                if let Some(work) = self.shell.accounts.signing_in.take() {
+                    work.abort();
+                }
+            }
+            Cmd::Load(provider) => match self.key(provider) {
+                Ok(key) => {
+                    let work = async move { tell(News::Models(provider, providers::models(provider, &key).await)) };
+                    runtime.spawn(work);
+                }
+                Err(e) => self.shell.accounts.news(News::Models(provider, Err(e))),
+            },
+            #[cfg(target_os = "macos")]
+            Cmd::SaveKey(provider) => {
+                let key = self.typed_key(provider);
+                let accounts = &mut self.shell.accounts;
+                let note = match crate::keychain::save(provider, &key) {
+                    Ok(()) => {
+                        accounts.keys.remove(&provider);
+                        accounts.saved.insert(provider);
+                        "Saved in your Keychain.".into()
+                    }
+                    Err(e) => format!("Not saved: {e}"),
+                };
+                accounts.notes.insert(provider, note);
+            }
+            #[cfg(target_os = "macos")]
+            Cmd::ForgetKey(provider) => {
+                let accounts = &mut self.shell.accounts;
+                let note = match crate::keychain::forget(provider) {
+                    Ok(()) => {
+                        accounts.saved.remove(&provider);
+                        accounts.forget_models(provider);
+                        "No key is saved now.".into()
+                    }
+                    Err(e) => format!("Not removed: {e}"),
+                };
+                accounts.notes.insert(provider, note);
+            }
+            Cmd::Open(page) => self.shell.notice = open_outside(page).err(),
+        }
     }
 
     /// The person said something in the chat, about the page in front.
@@ -1664,12 +1760,11 @@ impl Browser {
             self.shell.teach.agent_says("An agent is still working in this tab. Stop it first, or use another tab.");
             return false;
         }
-        let brain =
-            self.model(true).and_then(|(provider, key, model)| Brain::with(task, Kit::Teach, provider, &key, &model));
+        let brain = self.model(true).and_then(|model| Brain::with(task, Kit::Teach, &model));
         let brain = match brain {
             Ok(brain) => brain,
             Err(e) => {
-                self.shell.teach.agent_says(format!("{e}. Choose GPT, or add your key under Model."));
+                self.shell.teach.agent_says(e);
                 return false;
             }
         };
@@ -1686,6 +1781,7 @@ impl Browser {
             first: 0,
             parts: Default::default(),
             halted: Default::default(),
+            acts: Default::default(),
         };
         let task = runtime.spawn(agent::run(job, brain, proxy.clone())).abort_handle();
         let limits = Arc::new(Limits { local: vec![page], ..Default::default() });
@@ -1755,7 +1851,7 @@ impl Browser {
             Cmd::Edit(cmd) => self.edit(cmd, runtime, proxy),
             Cmd::Go(text) => {
                 let url = address(&text);
-                self.shell.history = None;
+                self.shell.uncover();
                 self.inbox.opened.add(&url);
                 if let Some(tab) = self.active() {
                     tab.webview.load(url);
@@ -1776,23 +1872,7 @@ impl Browser {
                 self.select(id);
             }
             Cmd::Close(id) => self.close(id),
-            #[cfg(target_os = "macos")]
-            Cmd::SaveKey => {
-                self.shell.key_note = match crate::keychain::save(self.shell.key.trim()) {
-                    Ok(()) => {
-                        self.shell.key.clear();
-                        "Saved in your Keychain.".into()
-                    }
-                    Err(e) => format!("Not saved: {e}"),
-                };
-            }
-            #[cfg(target_os = "macos")]
-            Cmd::ForgetKey => {
-                self.shell.key_note = match crate::keychain::forget() {
-                    Ok(()) => "No key is saved now.".into(),
-                    Err(e) => format!("Not removed: {e}"),
-                };
-            }
+            Cmd::Accounts(cmd) => self.accounts(cmd, runtime, proxy),
             Cmd::SaveSettings(path, settings) => {
                 let saved = flow::save_settings(&path, &settings);
                 self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
@@ -1870,9 +1950,8 @@ impl Browser {
                 self.stop_run(whole.unwrap_or(id));
             }
             Cmd::OpenReport(path) => {
-                let opener = if cfg!(target_os = "macos") { "open" } else { "explorer" };
-                if let Err(e) = std::process::Command::new(opener).arg(&path).spawn() {
-                    self.shell.notice = Some(format!("Could not open {}: {e}", path.display()));
+                if let Err(e) = open_outside(&path) {
+                    self.shell.notice = Some(e);
                 }
             }
         }
@@ -2127,6 +2206,14 @@ fn notify(text: &str) {
         // Without it the window still shows the same.
         let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", script, text]).spawn();
     }
+}
+
+/// With the program the person uses for such a file or page.
+fn open_outside(what: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+    let what = what.as_ref();
+    let opener = if cfg!(target_os = "macos") { "open" } else { "explorer" };
+    let opened = std::process::Command::new(opener).arg(what).spawn();
+    opened.map(drop).map_err(|e| format!("Could not open {}: {e}", what.display()))
 }
 
 pub fn on_path(program: &str) -> bool {

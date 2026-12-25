@@ -4,7 +4,7 @@
 //! the agent's cursor and applies the safety rules (see `app.rs`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anthropic::types::messages::{
@@ -17,8 +17,10 @@ use tokio::sync::oneshot;
 use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
+use crate::chat_api::Chat;
 use crate::flow::{AgentSpec, Rank, ScriptStep, Step, Take};
 use crate::history;
+use crate::providers::Provider;
 use crate::replay::{Model, Plan};
 use crate::tab;
 use crate::teach::{Change, How};
@@ -98,7 +100,7 @@ impl Kit {
         !matches!(self, Self::Write | Self::Copy | Self::Choose)
     }
 
-    fn system(self) -> &'static str {
+    pub fn system(self) -> &'static str {
         match self {
             Self::Flow | Self::Part => SYSTEM,
             Self::Write => WRITE,
@@ -173,6 +175,8 @@ pub struct Job {
     /// The person said no to an action or closed the tab, or an action with consequences was left open. Kept apart from what the model says
     /// about it, because it decides whether the flow may go on.
     pub halted: Arc<AtomicBool>,
+    /// How many tool calls of a model were carried out.
+    pub acts: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, Debug)]
@@ -246,25 +250,16 @@ pub enum Msg {
     Finished(Result<End, String>),
 }
 
+#[derive(Debug)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub input: Value,
 }
 
-type ToolResult = (String, Result<String, String>);
+pub type ToolResult = (String, Result<String, String>);
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    /// Claude, with the person's API key.
-    Claude,
-    /// GPT, through the Codex CLI and the person's ChatGPT sign-in.
-    #[serde(rename = "gpt")]
-    Codex,
-}
-
-/// Where decisions come from. Add a variant to support another model provider.
+/// Where decisions come from.
 pub enum Brain {
     /// Codex runs the whole conversation itself. See `codex.rs`.
     Codex {
@@ -279,6 +274,9 @@ pub enum Brain {
         pending: Option<Box<anthropic::types::messages::Message>>,
         used: Usage,
     },
+    Chat(Box<Chat>),
+    /// Goes on with the second where the first has reached its limit before it did anything.
+    OrElse(Box<Brain>, Box<Brain>),
     Script {
         steps: std::vec::IntoIter<ScriptStep>,
         page: String,
@@ -286,25 +284,32 @@ pub enum Brain {
 }
 
 impl Brain {
-    pub fn new(spec: &AgentSpec, provider: Provider, key: &str, model: &str) -> Result<Self, String> {
+    pub fn new(spec: &AgentSpec, model: &Model) -> Result<Self, String> {
         if !spec.script.is_empty() {
             return Ok(Self::Script { steps: spec.script.clone().into_iter(), page: String::new() });
         }
-        Self::with(&task(spec), Kit::Flow, provider, key, model)
+        Self::with(&task(spec), Kit::Flow, model)
     }
 
-    pub fn with(task: &str, kit: Kit, provider: Provider, key: &str, model: &str) -> Result<Self, String> {
-        if provider == Provider::Codex {
+    pub fn with(task: &str, kit: Kit, model: &Model) -> Result<Self, String> {
+        let first = Self::only(task, kit, model)?;
+        Ok(match &model.backup {
+            Some(backup) => Self::OrElse(Box::new(first), Box::new(Self::with(task, kit, backup)?)),
+            None => first,
+        })
+    }
+
+    fn only(task: &str, kit: Kit, model: &Model) -> Result<Self, String> {
+        let Model { provider, key, name: model, .. } = model;
+        if *provider == Provider::Codex {
             let tools = if !kit.has_tools() { "" } else { " The tools are those of the MCP server \"tab\"." };
             let system = format!("{}{tools}", kit.system());
-            return Ok(Self::Codex { system, prompt: task.into(), model: model.into() });
+            return Ok(Self::Codex { system, prompt: task.into(), model: model.clone() });
         }
-        let mut builder = anthropic::ClientBuilder::from_env();
-        if !key.is_empty() {
-            builder = builder.api_key(key);
+        if let Some(base) = provider.chat_api() {
+            return Ok(Self::Chat(Box::new(Chat::new(*provider, base, key, model, kit, task))));
         }
-        let client = builder.build().map_err(|e| format!("No usable API key: {e}"))?;
-        Self::claude(client, task, kit, model)
+        Self::claude(claude_client(key)?, task, kit, model)
     }
 
     fn claude(client: anthropic::Client, task: &str, kit: Kit, model: &str) -> Result<Self, String> {
@@ -327,7 +332,8 @@ impl Brain {
 
     async fn next(&mut self, results: Vec<ToolResult>) -> Result<ToolCall, String> {
         match self {
-            Self::Codex { .. } => Err("Codex chooses its own steps".into()),
+            Self::Codex { .. } | Self::OrElse(..) => Err("It chooses its own steps".into()),
+            Self::Chat(chat) => chat.next(results).await,
             Self::Script { steps, page } => {
                 if let Some((_, Ok(text))) = results.into_iter().next() {
                     *page = text;
@@ -396,10 +402,19 @@ fn task(spec: &AgentSpec) -> String {
     )
 }
 
-fn model_error(error: CallError) -> String {
+/// With `key`, or with what the environment has if it is empty.
+pub fn claude_client(key: &str) -> Result<anthropic::Client, String> {
+    let mut builder = anthropic::ClientBuilder::from_env();
+    if !key.is_empty() {
+        builder = builder.api_key(key);
+    }
+    builder.build().map_err(|e| format!("No usable API key: {e}"))
+}
+
+pub fn model_error(error: CallError) -> String {
     match &error {
         CallError::Api(e) if e.kind() == ApiErrorKind::Authentication => {
-            "No valid Claude API key. Add one under Model in the 9Flow window, or set ANTHROPIC_API_KEY.".into()
+            "No valid Claude API key. Add one in Settings, under AI models.".into()
         }
         _ => error.to_string(),
     }
@@ -547,7 +562,7 @@ pub async fn run_steps(job: Job, plan: Plan, model: Model, proxy: EventLoopProxy
 
 /// Gives the model one task and returns its final words.
 pub async fn ask(job: &Job, task: &str, model: &Model, proxy: &EventLoopProxy<AppEvent>) -> Result<String, String> {
-    let mut brain = Brain::with(task, job.kit, model.provider, &model.key, &model.name)?;
+    let mut brain = Brain::with(task, job.kit, model)?;
     match steps(job, &mut brain, proxy).await? {
         End::Reply(text) => answer(&text).map(str::to_owned),
         End::Report(_) | End::Nothing => Err("The model ended without an answer".into()),
@@ -590,10 +605,28 @@ async fn steps(job: &Job, brain: &mut Brain, proxy: &EventLoopProxy<AppEvent>) -
         #[cfg(not(unix))]
         return Err(format!("Codex does not work on Windows yet ({} {} {})", system.len(), prompt.len(), model));
     }
+    if let Brain::OrElse(first, backup) = brain {
+        let before = job.acts.load(Ordering::Relaxed);
+        let result = Box::pin(steps(job, first, proxy)).await;
+        return match result {
+            // Once something was done, starting over could do it twice.
+            Err(why) if crate::providers::is_limit(&why) && job.acts.load(Ordering::Relaxed) == before => {
+                let note = format!("{why} Your other provider goes on.");
+                let _ = proxy.send_event(AppEvent::Agent(job.tab, job.run, Msg::Note(note)));
+                Box::pin(steps(job, backup, proxy)).await
+            }
+            other => other,
+        };
+    }
     let mut results = vec![];
     for _ in 0..job.kit.max_steps() {
         let call = brain.next(std::mem::take(&mut results)).await;
-        if let Brain::Claude { used, .. } = brain {
+        let used = match brain {
+            Brain::Claude { used, .. } => Some(used),
+            Brain::Chat(chat) => Some(&mut chat.used),
+            Brain::Codex { .. } | Brain::Script { .. } | Brain::OrElse(..) => None,
+        };
+        if let Some(used) = used {
             let _ = proxy.send_event(AppEvent::Agent(job.tab, job.run, Msg::Used(std::mem::take(used))));
         }
         let call = call?;
@@ -617,6 +650,7 @@ pub enum Outcome {
 
 /// Does one tool call: in the agent's tab, in the lesson, or by saving its report.
 pub async fn carry_out(job: &Job, call: &ToolCall, proxy: &EventLoopProxy<AppEvent>) -> Outcome {
+    job.acts.fetch_add(1, Ordering::Relaxed);
     if call.name == "reply" {
         return Outcome::End(End::Reply(call.input["message"].as_str().unwrap_or_default().trim().to_owned()));
     }

@@ -9,7 +9,6 @@ use egui::{
     WidgetInfo, WidgetType,
 };
 
-use crate::agent::Provider;
 use crate::approvals::Approvals;
 use crate::bar;
 use crate::bots::Bots;
@@ -28,6 +27,7 @@ use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::schedule::{self, Schedule};
 use crate::send_ui;
 use crate::settings::Settings;
+use crate::settings_ui;
 use crate::share_ui;
 use crate::tab::{State, Tab};
 use crate::teach::Teach;
@@ -59,10 +59,7 @@ pub enum Cmd {
     Bots(bots_ui::Cmd),
     /// The person chose an option of a question from an agent outside.
     Reply(usize, usize),
-    #[cfg(target_os = "macos")]
-    SaveKey,
-    #[cfg(target_os = "macos")]
-    ForgetKey,
+    Accounts(settings_ui::Cmd),
     Answer(u64, bool),
     /// Yes, and from now on without asking in this flow.
     AllowAlways(u64),
@@ -75,7 +72,6 @@ pub enum Cmd {
 pub enum Side {
     Flows,
     Bot,
-    Settings,
 }
 
 pub struct Shell {
@@ -95,14 +91,10 @@ pub struct Shell {
     pub grid: bool,
     /// The list of earlier runs, in the place of the page.
     pub history: Option<history_ui::View>,
+    /// The settings, in the place of the page and of the history.
+    pub preferences: Option<settings_ui::Section>,
+    pub accounts: settings_ui::Accounts,
     pub active: u64,
-    pub key: String,
-    /// What came of saving or removing the key.
-    pub key_note: String,
-    pub model: String,
-    pub provider: Provider,
-    /// Empty means the one Codex picks.
-    pub gpt_model: String,
     pub flows: Vec<(PathBuf, Result<Flow, String>)>,
     pub notice: Option<String>,
     /// As last saved, or as it was at the start.
@@ -128,6 +120,17 @@ pub struct Shell {
     pub cmds: Vec<Cmd>,
 }
 
+impl Shell {
+    /// Whether something of 9Flow stands where the pages are otherwise.
+    pub fn covered(&self) -> bool {
+        self.history.is_some() || self.preferences.is_some()
+    }
+
+    pub fn uncover(&mut self) {
+        (self.history, self.preferences) = (None, None);
+    }
+}
+
 /// Draws one frame and returns where the active page is, in points. `None` in the grid view.
 pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
     bar::tabs(ui, shell, tabs);
@@ -144,6 +147,12 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
     }
 
     let area = ui.available_rect_before_wrap();
+    if let Some(mut section) = shell.preferences.take() {
+        if settings_ui::draw(ui, shell, &mut section) {
+            shell.preferences = Some(section);
+        }
+        return None;
+    }
     if let Some(mut view) = shell.history.take() {
         if history_ui::draw(ui, shell, tabs, &mut view) {
             shell.history = Some(view);
@@ -519,7 +528,6 @@ fn panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], side: Side) {
     let name = match side {
         Side::Flows => bot.map_or("Flows".into(), |b| format!("Flows of {}", b.name)),
         Side::Bot => bot.map_or("Bot".into(), |b| b.name.clone()),
-        Side::Settings => "Settings".into(),
     };
     ui.horizontal(|ui| {
         ui.label(look::title(short(&name, 34), 16.));
@@ -541,7 +549,6 @@ fn panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], side: Side) {
         ui.set_max_width(ui.available_width() - 8.);
         match side {
             Side::Flows => flows(ui, shell, tabs),
-            Side::Settings => settings(ui, shell),
             Side::Bot => {
                 let mut asked = vec![];
                 if let Ok(bots) = &shell.bots {
@@ -632,6 +639,7 @@ fn details(
     if let Some(line) = history::summary(&runs) {
         ui.label(look::small(line));
         if ui.link("See every run").clicked() {
+            shell.preferences = None;
             shell.history = Some(history_ui::View::of(&file));
         }
     }
@@ -665,112 +673,6 @@ fn details(
     share_ui::give(ui, path, flow, &mut shell.desk, shares);
     if approvals != flow.approvals {
         shell.cmds.push(Cmd::SaveApprovals(path.to_owned(), flow.approvals.clone()));
-    }
-}
-
-fn settings(ui: &mut Ui, shell: &mut Shell) {
-    ui.label(look::title("AI model", 14.));
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut shell.provider, Provider::Codex, "GPT");
-        ui.selectable_value(&mut shell.provider, Provider::Claude, "Claude");
-    });
-    match shell.provider {
-        Provider::Codex => {
-            ui.label("Uses your ChatGPT plan through the Codex CLI. No API key needed.");
-            ui.label("Model");
-            let hint = "Codex's own choice";
-            ui.add(look::entry(&mut shell.gpt_model).hint_text(hint).desired_width(f32::INFINITY));
-        }
-        Provider::Claude => {
-            ui.label("Claude API key, kept until you quit");
-            let field = look::entry(&mut shell.key).password(true).desired_width(f32::INFINITY);
-            #[cfg(target_os = "macos")]
-            {
-                ui.add(field.hint_text("Empty uses the saved key"));
-                ui.horizontal(|ui| {
-                    let typed = !shell.key.trim().is_empty();
-                    if ui.add_enabled(typed, egui::Button::new("Save in Keychain")).clicked() {
-                        shell.cmds.push(Cmd::SaveKey);
-                    }
-                    if ui.button("Remove saved key").clicked() {
-                        shell.cmds.push(Cmd::ForgetKey);
-                    }
-                });
-                if !shell.key_note.is_empty() {
-                    ui.colored_label(look::muted(), &shell.key_note);
-                }
-            }
-            #[cfg(not(target_os = "macos"))]
-            ui.add(field);
-            ui.label("Model");
-            ui.add(look::entry(&mut shell.model).desired_width(f32::INFINITY));
-        }
-    }
-    let mut let_sleep = shell.settings.let_sleep;
-    let mut page_gap = shell.settings.page_gap;
-    let mut keep_runs = shell.settings.keep_runs;
-    let mut block_ads = shell.settings.block_ads;
-    let (mut agents_always, mut agents_schedule) = (shell.settings.agents_always, shell.settings.agents_schedule);
-    ui.add_space(14.);
-    ui.label(look::title("On this computer", 14.));
-    #[cfg(target_os = "macos")]
-    {
-        let about = "Otherwise 9Flow asks you the first time each one comes, every time 9Flow starts";
-        look::check(ui, &mut agents_always, "Let agents on this computer in without asking").on_hover_text(about);
-        let about = "Only flows that worked in a test since their last change";
-        look::check(ui, &mut agents_schedule, "Let them schedule flows without asking").on_hover_text(about);
-        let mut on = shell.at_login;
-        let about = "9Flow starts with the computer, without a window, so that scheduled flows run";
-        if look::check(ui, &mut on, "Start at login").on_hover_text(about).changed() {
-            shell.cmds.push(Cmd::StartAtLogin(on));
-        }
-        let mut awake = !let_sleep;
-        let about = "Only while one runs. Closing the lid still puts a laptop to sleep.";
-        look::check(ui, &mut awake, "Keep the computer awake while a flow runs").on_hover_text(about);
-        let_sleep = !awake;
-        let about = "Pages load faster. Uses the lists of easylist.to, which 9Flow gets from there every four days. Turn it \
-                     off if a site does not work.";
-        look::check(ui, &mut block_ads, "Block ads and trackers").on_hover_text(about);
-        let mut gap = shell.settings.page_gap();
-        let about =
-            "Counted for each site, over all tabs. More is kinder to the site, and it is less likely to turn you away.";
-        ui.horizontal(|ui| {
-            let field = egui::DragValue::new(&mut gap).range(0..=60).suffix(" s");
-            if ui.add(field).on_hover_text(about).changed() {
-                page_gap = Some(gap);
-            }
-            ui.label("between pages of one site");
-        });
-        let mut keep = shell.settings.keep_runs();
-        let about = "Older runs and their pictures are deleted, at the start and once a day. Reports stay. So does the last run of \
-                     each flow that worked, because the next one may build on it.";
-        ui.horizontal(|ui| {
-            ui.label("Keep the history for");
-            let name = |days: u32| if days == 0 { "ever".into() } else { format!("{days} days") };
-            egui::ComboBox::from_id_salt("keep runs").selected_text(name(keep)).show_ui(ui, |ui| {
-                for days in [7, 30, 90, 365, 0] {
-                    if ui.selectable_value(&mut keep, days, name(days)).changed() {
-                        keep_runs = Some(days);
-                    }
-                }
-            });
-        })
-        .response
-        .on_hover_text(about);
-    }
-    let chosen = Settings {
-        provider: Some(shell.provider),
-        claude_model: shell.model.trim().into(),
-        gpt_model: shell.gpt_model.trim().into(),
-        let_sleep,
-        agents_always,
-        agents_schedule,
-        page_gap,
-        block_ads,
-        keep_runs,
-    };
-    if chosen != shell.settings {
-        shell.cmds.push(Cmd::SaveSettingsOfApp(chosen));
     }
 }
 

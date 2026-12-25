@@ -39,7 +39,7 @@ pub struct Chat {
 impl Default for Chat {
     fn default() -> Self {
         let (open, full, left) = (false, false, false);
-        Self { open, full, left, down: 0.8, held: None, text: String::new(), focus: false, covers: vec![] }
+        Self { open, full, left, down: 1., held: None, text: String::new(), focus: false, covers: vec![] }
     }
 }
 

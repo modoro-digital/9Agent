@@ -139,7 +139,7 @@ impl Drop for PrivateDir {
 }
 
 /// Ends Codex and the programs it started. The `codex` command is a wrapper, so ending only it is not enough.
-struct Group(u32);
+pub struct Group(pub u32);
 
 impl Drop for Group {
     fn drop(&mut self) {

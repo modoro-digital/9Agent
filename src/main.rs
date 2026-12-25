@@ -3,7 +3,8 @@
 //! main.rs   start-up          app.rs   window, tabs, input
 //! tab.rs    one page + one agent's cursor and current action
 //! agent.rs  model loop        flow.rs  flow files       ui.rs  the panel beside the page
-//! codex.rs  GPT through the Codex CLI
+//! providers.rs whose models there are   chat_api.rs most of them   codex.rs GPT through the Codex CLI
+//! codex_account.rs signing in to ChatGPT   settings_ui.rs choosing all that
 //! teach.rs  learning a flow from chat   replay.rs repeating it without a model
 //! bar.rs    tabs, toolbar, menus   home.rs a new tab   look.rs colors, font and icons   title_bar.rs window buttons (macOS)
 //! chat.rs  the chat window and bubble
@@ -37,10 +38,13 @@ mod bots_ui;
 mod branch;
 mod changes;
 mod chat;
+mod chat_api;
 #[cfg(unix)]
 mod cli;
 #[cfg(unix)]
 mod codex;
+#[cfg(unix)]
+mod codex_account;
 mod composio;
 #[cfg(target_os = "macos")]
 mod dialogs;
@@ -65,6 +69,7 @@ mod motion;
 mod pace;
 mod profile;
 mod proof;
+mod providers;
 mod replay;
 mod schedule;
 mod screen;
@@ -72,6 +77,7 @@ mod seal;
 mod send_ui;
 mod sends;
 mod settings;
+mod settings_ui;
 mod share;
 mod share_ui;
 #[cfg(target_os = "macos")]
@@ -148,6 +154,7 @@ pub enum AppEvent {
         reply: oneshot::Sender<Result<String, String>>,
     },
     Composio(composio::News),
+    Accounts(settings_ui::News),
     /// What came of sending a test.
     Tried(Result<String, String>),
     /// The person chose a file.

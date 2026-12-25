@@ -42,7 +42,8 @@ pub fn tabs(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
         let left = strip.left() + if shell.window_buttons { 86. } else { 12. };
         let room = strip.right() - left - 60.;
         let width = (room / tabs.len().max(1) as f32).clamp(TAB_MIN, TAB_MAX);
-        let front = |t: &Tab| t.id == shell.active && !shell.grid && !shell.editing_flow && shell.history.is_none();
+        let in_view = (!shell.grid && !shell.editing_flow && !shell.covered()).then_some(shell.active);
+        let front = |t: &Tab| in_view == Some(t.id);
         let mut cmds = vec![];
         for (ix, tab) in tabs.iter().enumerate() {
             let at = pos2(left + ix as f32 * width, strip.bottom() - TAB);
@@ -164,8 +165,9 @@ pub fn toolbar(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                 shell.side = (!flows).then_some(Side::Flows);
             }
             if icon_button(ui, Icon::AllTabs, 32., shell.grid, "See all tabs at once").clicked() {
-                // From the history it leads to the tabs, whatever was open before.
-                shell.grid = shell.history.take().is_some() || !shell.grid;
+                // From the history or the settings it leads to the tabs, whatever was open before.
+                shell.grid = shell.covered() || !shell.grid;
+                shell.uncover();
             }
             let more = icon_button(ui, Icon::More, 32., false, "More");
             menu(&more, 230.).show(|ui| {
@@ -177,11 +179,14 @@ pub fn toolbar(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     shell.cmds.push(Cmd::Edit(editor::Cmd::Open(None)));
                 }
                 if go(ui, "History") {
+                    shell.uncover();
                     shell.history = Some(Default::default());
                 }
                 ui.separator();
                 if go(ui, "Settings") {
-                    shell.side = Some(Side::Settings);
+                    shell.uncover();
+                    shell.preferences = Some(Default::default());
+                    shell.side = None;
                 }
             });
             avatar(ui, shell);
