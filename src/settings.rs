@@ -29,11 +29,18 @@ pub struct Settings {
     /// Seconds between two pages agents open on one site. `None` for the usual one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_gap: Option<u32>,
+    /// After how many days a run is forgotten, with its pictures. 0 for never, `None` for the usual time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_runs: Option<u32>,
 }
 
 impl Settings {
     pub fn page_gap(&self) -> u32 {
         self.page_gap.unwrap_or(1)
+    }
+
+    pub fn keep_runs(&self) -> u32 {
+        self.keep_runs.unwrap_or(30)
     }
 }
 

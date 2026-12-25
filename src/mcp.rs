@@ -203,7 +203,11 @@ impl Server {
         let mine = |r: &&history::Run| file.as_ref().is_none_or(|f| r.flow == *f) && self.may_use(&bots.of(&r.flow).id);
         let mut all: Vec<_> =
             runs.iter().rev().filter(mine).take(5).filter_map(|r| serde_json::to_value(r).ok()).collect();
-        all.iter_mut().for_each(mark);
+        for run in &mut all {
+            mark(run);
+            // Names and problems hold words of websites, and many of them cost the agent tokens. `error` says what matters.
+            run.as_object_mut().and_then(|r| r.remove("steps"));
+        }
         Ok(all)
     }
 

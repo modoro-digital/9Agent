@@ -18,6 +18,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::flow::{AgentSpec, Rank, ScriptStep, Step, Take};
+use crate::history;
 use crate::replay::{Model, Plan};
 use crate::tab;
 use crate::teach::{Change, How};
@@ -230,6 +231,8 @@ pub enum Msg {
         file: PathBuf,
         reply: oneshot::Sender<bool>,
     },
+    /// A step of the flow is over.
+    Step(history::Step),
     /// Opens a tab for one path of a parallel part. The answer is the tab and its run.
     Lane {
         name: String,

@@ -51,6 +51,7 @@ mod editor_ui;
 mod flow;
 mod guard;
 mod history;
+mod history_ui;
 mod home;
 #[cfg(target_os = "macos")]
 mod keychain;

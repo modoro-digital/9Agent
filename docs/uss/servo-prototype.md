@@ -312,3 +312,11 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Review after it: the address leaves out a name before the site, which could pass for the site; a list says beside the run
     button who else made a flow; a website's icon larger than 512 pixels is not used. As before, agents are told apart only by
     the name they give.
+- 2026-12-25: History of runs, as the owner approved (`src/history_ui.rs`, `src/history.rs`). Each run now keeps its steps, and a
+  run the person stops is written down too. Runs and pictures older than 30 days are deleted at the start and once a day; the
+  last run of a flow that worked and the last with a report stay, because schedules and "only what changed" need them. Outside
+  agents do not get the steps.
+  - Tested in the running window, in light and dark: a run that worked, one that failed, one that was stopped, pictures, only
+    problems, run again, and an old run with its pictures being deleted.
+  - Known: runs from before have no steps, a run cut off by quitting 9Flow is not written down, and flows without steps, such
+    as the sample with three scripted agents, show none.

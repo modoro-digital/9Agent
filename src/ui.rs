@@ -19,6 +19,7 @@ use crate::editor::{self, Editor};
 use crate::editor_ui;
 use crate::flow::{self, Flow, Kind};
 use crate::history;
+use crate::history_ui;
 use crate::home;
 use crate::limits::{Access, Permissions};
 use crate::look::{self, AGENTS, Icon};
@@ -92,6 +93,8 @@ pub struct Shell {
     pub focus_location: bool,
     /// Show every agent's page at once.
     pub grid: bool,
+    /// The list of earlier runs, in the place of the page.
+    pub history: Option<history_ui::View>,
     pub active: u64,
     pub key: String,
     /// What came of saving or removing the key.
@@ -141,6 +144,12 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
     }
 
     let area = ui.available_rect_before_wrap();
+    if let Some(mut view) = shell.history.take() {
+        if history_ui::draw(ui, shell, tabs, &mut view) {
+            shell.history = Some(view);
+        }
+        return None;
+    }
     chat::draw(ui, shell, tabs, area);
     if !shell.grid {
         if let Some((ix, tab)) = tabs.iter().enumerate().find(|(_, t)| t.id == shell.active) {
@@ -449,12 +458,13 @@ fn status(shell: &Shell, tab: Option<&Tab>, path: &Path) -> (String, Color32) {
     let next = next.unwrap_or_default();
     match shell.runs.iter().rev().find(|r| r.flow == file) {
         Some(run) if run.error.is_none() => (format!("Worked {}{next}", when(run.started)), look::muted()),
+        Some(run) if run.stopped() => (format!("Stopped {}{next}", when(run.started)), look::muted()),
         Some(run) => (format!("Failed {}{next}", when(run.started)), look::bad()),
         None => (format!("Not run yet{next}"), look::muted()),
     }
 }
 
-fn when(at: chrono::DateTime<Local>) -> String {
+pub fn when(at: chrono::DateTime<Local>) -> String {
     let days = (at.date_naive() - Local::now().date_naive()).num_days();
     let time = at.format("%H:%M");
     match days {
@@ -466,7 +476,7 @@ fn when(at: chrono::DateTime<Local>) -> String {
 }
 
 /// Where this flow runs now.
-fn running<'a>(tabs: &'a [Tab], path: &Path) -> Option<&'a Tab> {
+pub fn running<'a>(tabs: &'a [Tab], path: &Path) -> Option<&'a Tab> {
     let here = |t: &&Tab| {
         t.agent
             .as_ref()
@@ -621,6 +631,9 @@ fn details(
     let runs: Vec<_> = shell.runs.iter().filter(|r| r.flow == file).collect();
     if let Some(line) = history::summary(&runs) {
         ui.label(look::small(line));
+        if ui.link("See every run").clicked() {
+            shell.history = Some(history_ui::View::of(&file));
+        }
     }
     if let Some(maker) = &flow.maker {
         ui.colored_label(look::warn(), format!("Made by {}", short(maker, 40)));
@@ -695,6 +708,7 @@ fn settings(ui: &mut Ui, shell: &mut Shell) {
     }
     let mut let_sleep = shell.settings.let_sleep;
     let mut page_gap = shell.settings.page_gap;
+    let mut keep_runs = shell.settings.keep_runs;
     let mut block_ads = shell.settings.block_ads;
     let (mut agents_always, mut agents_schedule) = (shell.settings.agents_always, shell.settings.agents_schedule);
     ui.add_space(14.);
@@ -727,6 +741,22 @@ fn settings(ui: &mut Ui, shell: &mut Shell) {
             }
             ui.label("between pages of one site");
         });
+        let mut keep = shell.settings.keep_runs();
+        let about = "Older runs and their pictures are deleted, at the start and once a day. Reports stay. So does the last run of \
+                     each flow that worked, because the next one may build on it.";
+        ui.horizontal(|ui| {
+            ui.label("Keep the history for");
+            let name = |days: u32| if days == 0 { "ever".into() } else { format!("{days} days") };
+            egui::ComboBox::from_id_salt("keep runs").selected_text(name(keep)).show_ui(ui, |ui| {
+                for days in [7, 30, 90, 365, 0] {
+                    if ui.selectable_value(&mut keep, days, name(days)).changed() {
+                        keep_runs = Some(days);
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text(about);
     }
     let chosen = Settings {
         provider: Some(shell.provider),
@@ -737,6 +767,7 @@ fn settings(ui: &mut Ui, shell: &mut Shell) {
         agents_schedule,
         page_gap,
         block_ads,
+        keep_runs,
     };
     if chosen != shell.settings {
         shell.cmds.push(Cmd::SaveSettingsOfApp(chosen));

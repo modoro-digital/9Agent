@@ -25,6 +25,7 @@ use crate::agent::{self, Action, Job, Kit, Msg, Part, Provider, Target};
 use crate::branch;
 use crate::changes;
 use crate::flow::{ANY, Kind, ScriptStep, Step, Take};
+use crate::history;
 use crate::proof::{self, Proof};
 use crate::sends;
 use crate::tab;
@@ -149,8 +150,17 @@ async fn work(
     proxy: &EventLoopProxy<AppEvent>,
 ) -> Result<Option<PathBuf>, String> {
     let began = Instant::now();
-    let mut run = Run::open(job, plan, model, proxy).await?;
-    run.prove(0, "Open the first page".into(), None, began).await;
+    let first = "Open the first page".to_owned();
+    let mut run = match Run::open(job, plan, model, proxy).await {
+        Ok(run) => run,
+        Err(why) => {
+            let (problem, seconds) = (Some(why.clone()), began.elapsed().as_secs_f32());
+            let step = history::Step { ix: 0, name: first, problem, seconds, picture: None };
+            let _ = proxy.send_event(AppEvent::Agent(job.tab, job.run, Msg::Step(step)));
+            return Err(why);
+        }
+    };
+    run.prove(0, first, None, began).await;
     run.go(0..plan.steps.len()).await.map_err(|f| f.why)?;
     run.write_owed().await?;
     // Only now: what changed must still be news if this run did not get to send it.
@@ -484,16 +494,21 @@ impl<'a> Run<'a> {
         branch::number(self.steps, ix)
     }
 
-    /// Keeps a picture of the page as it is after a step, if the person wants that.
+    /// Writes down how a step went, with a picture of the page as it is now if the person wants that.
     async fn prove(&self, ix: usize, name: String, problem: Option<String>, began: Instant) {
-        let Some(proof) = &self.plan.proof else { return };
-        let (time, file) = (began.elapsed(), proof.picture(ix));
-        let picture = file.file_name().map(|n| n.to_string_lossy().into_owned());
-        let (reply, answer) = oneshot::channel();
-        let msg = Msg::Picture { file, reply };
-        let _ = self.proxy.send_event(AppEvent::Agent(self.job.tab, self.job.run, msg));
-        let picture = if answer.await.unwrap_or(false) { picture } else { None };
-        proof.add(proof::Row { ix, name, problem, time, picture });
+        let time = began.elapsed();
+        let mut picture = None;
+        if let Some(proof) = &self.plan.proof {
+            let file = proof.picture(ix);
+            let (reply, answer) = oneshot::channel();
+            let msg = Msg::Picture { file: file.clone(), reply };
+            let _ = self.proxy.send_event(AppEvent::Agent(self.job.tab, self.job.run, msg));
+            picture = answer.await.unwrap_or(false).then_some(file);
+            let picture = picture.as_ref().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+            proof.add(proof::Row { ix, name: name.clone(), problem: problem.clone(), time, picture });
+        }
+        let step = history::Step { ix, name, problem, seconds: time.as_secs_f32(), picture };
+        let _ = self.proxy.send_event(AppEvent::Agent(self.job.tab, self.job.run, Msg::Step(step)));
     }
 
     fn note(&self, line: String) {

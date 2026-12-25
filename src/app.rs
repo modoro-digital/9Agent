@@ -50,7 +50,7 @@ use crate::look;
 use crate::memory;
 use crate::pace::Pace;
 use crate::profile::{self, Profile};
-use crate::proof::Proof;
+use crate::proof::{self, Proof};
 use crate::replay;
 use crate::schedule;
 use crate::screen::{self, Screen};
@@ -188,7 +188,8 @@ struct Browser {
     inbox: Rc<Inbox>,
     shell: Shell,
     next_id: u64,
-    /// What the pages were told about the system.
+    /// The day old runs were last deleted.
+    forgot: Option<chrono::NaiveDate>,
     /// Runs started so far.
     runs: u64,
     pace: Rc<Pace>,
@@ -247,6 +248,7 @@ impl ApplicationHandler<AppEvent> for App {
             Start::Background => {}
             Start::Home => browser.open_home(),
         }
+        browser.forget_runs();
         self.browser = Some(browser);
     }
 
@@ -385,6 +387,12 @@ impl ApplicationHandler<AppEvent> for App {
                         b.reload();
                     }
                     Msg::Picture { file, reply } => tab.picture(file, reply),
+                    Msg::Step(step) => {
+                        let whole = tab.agent.as_ref().and_then(|a| a.lane_of).unwrap_or(id);
+                        if let Some(agent) = b.tab(whole).and_then(|t| t.agent.as_mut()) {
+                            agent.steps.push(step);
+                        }
+                    }
                     Msg::Lane { name, url, reply } => drop(reply.send(b.open_lane(id, name, url))),
                     Msg::Used(used) => {
                         // What a flow costs is written down with the tab that began it.
@@ -633,6 +641,7 @@ impl Browser {
             editing: false,
             focus_location: false,
             grid: false,
+            history: None,
             active: 0,
             key: String::new(),
             key_note: String::new(),
@@ -670,6 +679,7 @@ impl Browser {
             inbox,
             shell,
             next_id: 1,
+            forgot: None,
             runs: 0,
             pace,
             list_check: Instant::now(),
@@ -826,6 +836,7 @@ impl Browser {
     fn select(&mut self, id: u64) {
         self.shell.active = id;
         self.shell.grid = false;
+        self.shell.history = None;
         if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
             self.shell.bot = tab.bot.clone();
         }
@@ -885,19 +896,7 @@ impl Browser {
             _ => ("Done".into(), None, None),
         };
         let lane = agent.lane_of.is_some();
-        let run = agent.flow_file.clone().filter(|_| !lane).map(|flow| history::Run {
-            flow: std::path::absolute(&flow).unwrap_or(flow),
-            agent: agent.name.clone(),
-            by: agent.by.clone(),
-            started: Local::now() - took,
-            seconds: took.as_secs(),
-            error,
-            report,
-            calls: agent.used.calls,
-            tokens_in: agent.used.input,
-            tokens_out: agent.used.output,
-            version: agent.version,
-        });
+        let run = agent.ended(error, report);
         tab.log(line);
         tab.log(cost);
         let worked = matches!(state, State::Done(_));
@@ -1017,11 +1016,24 @@ impl Browser {
     }
 
     fn stop_flows(&mut self) {
-        for tab in &mut self.tabs {
-            if tab.agent.as_ref().is_some_and(|a| a.task.is_some() && !a.state.is_over()) {
-                tab.log("Stopped by you".into());
-                tab.stop(State::Stopped);
-            }
+        let works = |t: &&Tab| t.agent.as_ref().is_some_and(|a| a.task.is_some() && !a.state.is_over());
+        let all: Vec<_> = self.tabs.iter().filter(works).map(|t| t.id).collect();
+        for id in all {
+            self.stop_run(id);
+        }
+    }
+
+    /// The person ends what an agent does in this tab.
+    fn stop_run(&mut self, id: u64) {
+        let Some(tab) = self.tab(id) else { return };
+        let going = tab.agent.as_ref().filter(|a| !a.state.is_over());
+        let (works, run) = (going.is_some(), going.and_then(|a| a.ended(Some(history::STOPPED.into()), None)));
+        if works {
+            tab.log(history::STOPPED.into());
+        }
+        tab.stop(State::Stopped);
+        if let Some(run) = run {
+            self.write_down(run);
         }
     }
 
@@ -1349,13 +1361,30 @@ impl Browser {
     }
 
     fn write_down(&mut self, run: history::Run) {
-        if run.by == SCHEDULE && run.error.is_some() {
+        if run.by == SCHEDULE && run.error.is_some() && !run.stopped() {
             notify("A scheduled flow did not work. Open 9Flow to see why.");
         }
         if let Err(e) = history::add(Path::new(""), &run) {
             self.shell.notice = Some(format!("The run was not written down: {e}"));
         }
         self.shell.runs.push(run);
+        self.forget_runs();
+    }
+
+    /// Once a day, and at the start.
+    fn forget_runs(&mut self) {
+        let (now, days) = (Local::now(), self.shell.settings.keep_runs());
+        // Another 9Flow may be at work in the same folder, and only one has the sign-ins.
+        if days == 0 || self.profile.is_none() || self.forgot.replace(now.date_naive()) == Some(now.date_naive()) {
+            return;
+        }
+        let day = now - chrono::TimeDelta::days(days.into());
+        let home = Path::new("");
+        match history::forget(home, day).and_then(|any| proof::forget(home, day.into()).map(|()| any)) {
+            Ok(true) => self.shell.runs = history::load(home),
+            Ok(false) => {}
+            Err(e) => self.shell.notice = Some(format!("Old runs were not deleted. {e}")),
+        }
     }
 
     /// Reads the list of ads and trackers, and gets a new one when it is time.
@@ -1447,6 +1476,7 @@ impl Browser {
                     tokens_in: 0,
                     tokens_out: 0,
                     version: 0,
+                    steps: vec![],
                 });
             }
         }
@@ -1708,9 +1738,7 @@ impl Browser {
     }
 
     fn close(&mut self, id: u64) {
-        if let Some(tab) = self.tab(id) {
-            tab.stop(State::Stopped);
-        }
+        self.stop_run(id);
         let place = self.tabs.iter().position(|t| t.id == id).unwrap_or_default();
         self.tabs.retain(|t| t.id != id);
         self.inbox.tidy.soon();
@@ -1727,6 +1755,7 @@ impl Browser {
             Cmd::Edit(cmd) => self.edit(cmd, runtime, proxy),
             Cmd::Go(text) => {
                 let url = address(&text);
+                self.shell.history = None;
                 self.inbox.opened.add(&url);
                 if let Some(tab) = self.active() {
                     tab.webview.load(url);
@@ -1838,10 +1867,7 @@ impl Browser {
             }
             Cmd::Stop(id) => {
                 let whole = self.tab(id).and_then(|t| t.agent.as_ref()).and_then(|a| a.lane_of);
-                if let Some(tab) = self.tab(whole.unwrap_or(id)) {
-                    tab.log("Stopped by you".into());
-                    tab.stop(State::Stopped);
-                }
+                self.stop_run(whole.unwrap_or(id));
             }
             Cmd::OpenReport(path) => {
                 let opener = if cfg!(target_os = "macos") { "open" } else { "explorer" };
