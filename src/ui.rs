@@ -27,7 +27,7 @@ use crate::mcp::Question;
 use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::schedule::{self, Schedule};
 use crate::send_ui;
-use crate::settings::{ChatMode, Settings};
+use crate::settings::Settings;
 use crate::settings_ui;
 use crate::share_ui;
 use crate::tab::{State, Tab};
@@ -129,9 +129,6 @@ impl Shell {
 
     pub fn uncover(&mut self) {
         (self.history, self.preferences) = (None, None);
-        if self.settings.chat == ChatMode::Full {
-            self.chat.open = false;
-        }
     }
 }
 
@@ -747,7 +744,7 @@ fn at_work(ui: &mut Ui, shell: &mut Shell, tab: &Tab, ix: usize) {
     });
 }
 
-pub fn page(ui: &Ui, tab: &Tab, ix: usize, rect: Rect, small: bool) {
+fn page(ui: &Ui, tab: &Tab, ix: usize, rect: Rect, small: bool) {
     let small = small.then(|| tab.small.as_ref().and_then(|(c, _)| c.render_to_parent_callback()));
     let blit = match small {
         Some(blit) => Arc::new(Mutex::new(blit)),

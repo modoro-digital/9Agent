@@ -58,8 +58,9 @@ pub enum ChatMode {
     Float,
     /// A bar that takes its room from the page.
     Right,
-    /// In the place of the page.
-    Full,
+    /// In a window of its own. See `chat_window.rs`.
+    #[serde(alias = "full")]
+    Window,
 }
 
 impl Settings {

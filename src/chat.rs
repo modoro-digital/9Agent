@@ -1,5 +1,5 @@
-//! The chat with 9Flow, as the person likes: a window over the page, a bar at its right side, or in its place. Closed it is a
-//! round bubble at the left or right edge.
+//! The chat with 9Flow, as the person likes: floating over the page, a bar at its right side, or a window of its own. Closed it
+//! is a round bubble at the left or right edge.
 //!
 //! Drawn by 9Flow itself, never inside the page, so a website cannot read it, cover it or press its buttons.
 
@@ -17,14 +17,14 @@ use crate::look::{self, Icon, icon_button};
 use crate::settings::ChatMode;
 use crate::tab::{State, Tab};
 use crate::teach::{Line, Status, Taught, Teach};
-use crate::ui::{Cmd, Shell, approval, page, short};
+use crate::ui::{Cmd, Shell, approval, short};
 
 const BUBBLE: f32 = 60.;
 const EDGE: f32 = 14.;
 const WINDOW: Vec2 = Vec2::new(390., 660.);
 /// Of the chat beside the page.
 const BESIDE_MIN: f32 = 300.;
-/// Lines of text stay readable in the full-size chat.
+/// Lines of text stay readable in a wide window.
 const COLUMN: f32 = 760.;
 
 pub struct Chat {
@@ -51,6 +51,11 @@ impl Chat {
     /// Whether the pointer, in points, belongs to the chat and not to the page under it.
     pub fn has(&self, at: Pos2) -> bool {
         self.held.is_some() || self.covers.iter().any(|r| r.contains(at))
+    }
+
+    /// Whether the person just asked for the chat and should be able to type at once.
+    pub fn wants_person(&self) -> bool {
+        self.focus
     }
 
     /// Opens where the person can say what a new flow should do.
@@ -100,8 +105,7 @@ pub fn draw(ui: &Ui, shell: &mut Shell, tabs: &[Tab], area: Rect) {
     let working = working(shell, tabs);
     match shell.settings.chat {
         ChatMode::Right if shell.chat.open && shell.side.is_none() => return,
-        ChatMode::Float if shell.chat.open => window(ui, shell, working, area, false),
-        ChatMode::Full if shell.chat.open => return window(ui, shell, working, area, true),
+        ChatMode::Float if shell.chat.open => window(ui, shell, working, area),
         _ => {}
     }
     bubble(ui, shell, working, area);
@@ -130,8 +134,8 @@ fn bubble_at(chat: &Chat, area: Rect) -> Rect {
 
 fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     let ctx = ui.ctx();
-    // Open, but a panel stands in front of it.
-    let behind = shell.settings.chat == ChatMode::Right && shell.chat.open;
+    // Open, but a panel stands in front of it, or it is in the other window.
+    let behind = shell.settings.chat != ChatMode::Float && shell.chat.open;
     let chat = &mut shell.chat;
     // Steps aside when it would cover the spot the agent works on.
     if let (Some(tab), None, false) = (working, chat.held, chat.open && !behind) {
@@ -215,33 +219,33 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     }
 }
 
-fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect, full: bool) {
+fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     let chat = &shell.chat;
-    let rect = if full {
-        area
-    } else {
-        let size = WINDOW.min(area.size() - Vec2::splat(2. * EDGE)).max(Vec2::splat(200.));
-        let bubble = bubble_at(chat, area);
-        let x = if chat.left { bubble.right() + EDGE } else { bubble.left() - EDGE - size.x };
-        let lowest = (area.bottom() - EDGE - size.y).max(area.top() + EDGE);
-        let y = (bubble.bottom() - size.y).clamp(area.top() + EDGE, lowest);
-        Rect::from_min_size(Pos2::new(x, y), size)
-    };
-    let radius = CornerRadius::same(if full { 0 } else { 18 });
+    let size = WINDOW.min(area.size() - Vec2::splat(2. * EDGE)).max(Vec2::splat(200.));
+    let bubble = bubble_at(chat, area);
+    let x = if chat.left { bubble.right() + EDGE } else { bubble.left() - EDGE - size.x };
+    let lowest = (area.bottom() - EDGE - size.y).max(area.top() + EDGE);
+    let y = (bubble.bottom() - size.y).clamp(area.top() + EDGE, lowest);
+    let rect = Rect::from_min_size(Pos2::new(x, y), size);
+    let radius = CornerRadius::same(18);
     let layer = Area::new(ui.id().with("chat")).order(Order::Foreground).fixed_pos(rect.min).constrain(false);
     layer.show(ui.ctx(), |ui| {
         let (whole, _) = ui.allocate_exact_size(rect.size(), Sense::click());
-        if !full {
-            ui.painter().add(look::SHADOW.as_shape(whole, radius));
-        }
+        ui.painter().add(look::SHADOW.as_shape(whole, radius));
         ui.painter().rect(whole, radius, look::panel(), Stroke::new(1.0_f32, look::line()), egui::StrokeKind::Inside);
-        let column = whole.width().min(COLUMN);
-        let inner = Rect::from_center_size(whole.center(), Vec2::new(column, whole.height())).shrink(12.);
-        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            body(ui, shell, working);
-        });
+        ui.scope_builder(UiBuilder::new().max_rect(whole.shrink(12.)), |ui| body(ui, shell, working));
     });
     shell.chat.covers.push(rect);
+}
+
+/// The chat as all there is in a window.
+pub fn alone(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
+    let whole = ui.max_rect();
+    ui.painter().rect_filled(whole, 0., look::panel());
+    let column = Vec2::new(whole.width().min(COLUMN), whole.height());
+    let inner = Rect::from_center_size(whole.center(), column).shrink(12.);
+    let working = working(shell, tabs);
+    ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| body(ui, shell, working));
 }
 
 fn body(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
@@ -258,9 +262,9 @@ pub fn modes(ui: &mut Ui, mode: &mut ChatMode) -> bool {
         (ChatMode::Float, tr!("Float"), tr!("A window over the page, which folds into a bubble")),
         (ChatMode::Right, tr!("Right side"), tr!("Page at the left, chat at the right. Drag the line between them.")),
         (
-            ChatMode::Full,
-            tr!("Full size"),
-            tr!("The chat in the place of the page, with a picture of the page while I work"),
+            ChatMode::Window,
+            tr!("Own window"),
+            tr!("A window beside the browser, also for another screen. Close it, and the chat floats again."),
         ),
     ];
     // The head of the chat is laid out from the right.
@@ -281,7 +285,9 @@ fn head(ui: &mut Ui, shell: &mut Shell) {
             ui.label(look::title("9Flow", 16.));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icon_button(ui, Icon::Close, 26., false, tr!("Fold into a bubble")).clicked() {
+            // A window has its own button for that.
+            let own = shell.settings.chat == ChatMode::Window;
+            if !own && icon_button(ui, Icon::Close, 26., false, tr!("Fold into a bubble")).clicked() {
                 shell.chat.open = false;
             }
             let mut settings = shell.settings.clone();
@@ -303,7 +309,7 @@ fn head(ui: &mut Ui, shell: &mut Shell) {
 
 fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     ui.add_space(10.);
-    let Shell { teach, flows, cmds, chat, settings, active, .. } = shell;
+    let Shell { teach, flows, cmds, chat, .. } = shell;
     if teach.log.is_empty() {
         bubble_of(
             ui,
@@ -350,10 +356,6 @@ fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
         teach.remove(id);
     }
     let Some(tab) = working else { return };
-    // Only the page of the tab in front is drawn at all.
-    if settings.chat == ChatMode::Full && tab.id == *active && picture(ui, tab) {
-        cmds.push(Cmd::Select(tab.id));
-    }
     match tab.agent.as_ref().map(|a| &a.state) {
         Some(State::NeedsPerson(what)) => {
             ui.colored_label(look::warn(), said(what));
@@ -367,20 +369,6 @@ fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
         }
         _ => drop(ui.colored_label(look::muted(), tr!("Working on the page"))),
     }
-}
-
-/// The page the chat stands in front of, so that every action can be seen here too. Returns whether it was clicked.
-fn picture(ui: &mut Ui, tab: &Tab) -> bool {
-    let size = tab.screen.size();
-    let shape = size.height.max(1) as f32 / size.width.max(1) as f32;
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, width * shape), Sense::click());
-    ui.scope(|ui| {
-        ui.shrink_clip_rect(rect);
-        page(ui, tab, 0, rect, false);
-    });
-    ui.painter().rect_stroke(rect, 0., Stroke::new(1.0_f32, look::line()), egui::StrokeKind::Outside);
-    response.on_hover_text(tr!("Show the page")).clicked()
 }
 
 fn bubble_of(ui: &mut Ui, text: &str) {

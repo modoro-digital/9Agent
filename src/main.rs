@@ -7,7 +7,7 @@
 //! codex_account.rs signing in to ChatGPT   settings_ui.rs choosing all that
 //! teach.rs  learning a flow from chat   replay.rs repeating it without a model
 //! bar.rs    tabs, toolbar, menus   home.rs a new tab   look.rs colors, font and icons   title_bar.rs window buttons (macOS)
-//! chat.rs  the chat, in three places, and its bubble   lang.rs the language of the window
+//! chat.rs  the chat, in three places, and its bubble   chat_window.rs one of them   lang.rs the language of the window
 //! keychain.rs the saved API keys and the key for sign-ins (macOS)
 //! motion.rs how the cursor moves and types
 //! approvals.rs steps the person allowed ahead
@@ -39,6 +39,7 @@ mod branch;
 mod changes;
 mod chat;
 mod chat_api;
+mod chat_window;
 #[cfg(unix)]
 mod cli;
 #[cfg(unix)]

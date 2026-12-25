@@ -338,3 +338,9 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Tested in the running window: the modes, the live picture in full size, the divider and its narrowest width, switching
     the language without a restart, and home, flows, history, editor and settings in Vietnamese.
   - Known: the default bot is called "Main bot" in every language, since its name is saved.
+- 2026-12-26: The third mode of the chat is a window of its own (`src/chat_window.rs`), as the owner asked. It replaces the full
+  size inside the browser and its picture of the page, which the browser's window now shows beside it. A settings file with
+  the old mode still opens.
+  - Tested in the running windows: opening, typing and sending, the agent working while both show it, closing, and hiding and
+    showing the browser with the chat open. It adds about 30 MB while it is open.
+  - Not tested: a second screen, and the windows moved by hand.

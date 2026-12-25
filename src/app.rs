@@ -40,6 +40,7 @@ use crate::bots::{self, Seat};
 use crate::bots_ui;
 use crate::branch;
 use crate::changes;
+use crate::chat_window::ChatWindow;
 use crate::codex_account;
 use crate::composio;
 use crate::editor::{self, Editor};
@@ -184,6 +185,8 @@ struct Browser {
     lessons: BTreeMap<u64, Teach>,
     // Dropped in this order: pages before the engine, the engine before its window.
     tabs: Vec<Tab>,
+    /// While the person has the chat in a window of its own.
+    chat: Option<ChatWindow>,
     egui: EguiGlow,
     servo: Servo,
     context: Rc<WindowRenderingContext>,
@@ -258,6 +261,8 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         let Some(b) = &mut self.browser else { return };
         let waiting = b.tabs.iter().filter(|t| t.waits_for_person()).count();
+        // Pages do that all the time, and the chat shows nothing of them.
+        let waking = matches!(event, AppEvent::Wake);
         match event {
             AppEvent::Wake => b.pump(),
             AppEvent::Script(id, no, result) => {
@@ -440,7 +445,11 @@ impl ApplicationHandler<AppEvent> for App {
                 notify(&b.needs_you());
             }
         }
-        b.window.request_redraw();
+        if waking {
+            b.window.request_redraw();
+        } else {
+            b.redraw();
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -449,6 +458,7 @@ impl ApplicationHandler<AppEvent> for App {
             tab.tick(&self.proxy);
         }
         b.watch_lesson();
+        b.place_chat(event_loop);
         b.end_lanes();
         b.run_due(&self.runtime, &self.proxy);
         b.keep_going();
@@ -478,11 +488,22 @@ impl ApplicationHandler<AppEvent> for App {
 
     /// Servo writes the sign-ins when it is dropped, and macOS ends the program right after this.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(b) = &mut self.browser {
+            b.chat = None;
+            let _ = b.context.make_current();
+        }
         self.browser = None;
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
         let Some(b) = &mut self.browser else { return };
+        if window != b.window.id() {
+            // Another one is the chat's, or was a moment ago.
+            if b.chat.as_ref().is_some_and(|c| c.is(window)) {
+                b.chat_event(event, &self.runtime, &self.proxy);
+            }
+            return;
+        }
         match event {
             // Schedules only run while 9Flow does. It goes on in the menu bar, where Quit ends it.
             #[cfg(target_os = "macos")]
@@ -500,9 +521,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             WindowEvent::RedrawRequested => {
                 b.draw();
-                for cmd in std::mem::take(&mut b.shell.cmds) {
-                    b.command(cmd, &self.runtime, &self.proxy);
-                }
+                b.obey(&self.runtime, &self.proxy);
             }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 b.context.resize(size);
@@ -691,6 +710,7 @@ impl Browser {
             due_check: Instant::now(),
             lesson_bot: bots::MAIN.into(),
             lessons: Default::default(),
+            chat: None,
             hidden_since: hidden.then(Instant::now),
             drawn: Instant::now(),
             #[cfg(target_os = "macos")]
@@ -978,6 +998,79 @@ impl Browser {
             if whole.is_some_and(|w| !live.contains(&w)) {
                 tab.stop(State::Stopped);
             }
+        }
+    }
+
+    /// Opens or closes the chat's own window, as the person has it now.
+    fn place_chat(&mut self, event_loop: &ActiveEventLoop) {
+        let wanted =
+            self.shell.settings.chat == ChatMode::Window && self.shell.chat.open && self.hidden_since.is_none();
+        match &mut self.chat {
+            Some(chat) if wanted && self.shell.chat.wants_person() => return chat.redraw(),
+            None if wanted => match ChatWindow::open(event_loop, &self.window, self.shell.chat.wants_person()) {
+                Ok(chat) => self.chat = Some(chat),
+                Err(e) => {
+                    self.shell.notice = Some(format!("The chat could not open a window: {e}"));
+                    self.float_chat();
+                }
+            },
+            Some(_) if !wanted => self.chat = None,
+            _ => return,
+        }
+        // Everything else counts on the browser's graphics being the current ones.
+        let _ = self.context.make_current();
+        self.window.request_redraw();
+    }
+
+    /// Back to the bubble over the page.
+    fn float_chat(&mut self) {
+        self.shell.chat.open = false;
+        let mut settings = self.shell.settings.clone();
+        settings.chat = ChatMode::Float;
+        self.shell.cmds.push(Cmd::SaveSettingsOfApp(settings));
+    }
+
+    fn chat_event(&mut self, event: WindowEvent, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        let Some(chat) = &mut self.chat else { return };
+        let close = match event {
+            WindowEvent::CloseRequested => true,
+            WindowEvent::RedrawRequested => {
+                let close = chat.draw(&mut self.shell, &self.tabs);
+                let _ = self.context.make_current();
+                close
+            }
+            event => {
+                chat.input(&event);
+                false
+            }
+        };
+        if close {
+            self.float_chat();
+        }
+        self.obey(runtime, proxy);
+    }
+
+    /// Does what the person asked for in either window.
+    fn obey(&mut self, runtime: &Handle, proxy: &EventLoopProxy<AppEvent>) {
+        let cmds = std::mem::take(&mut self.shell.cmds);
+        if cmds.is_empty() {
+            return;
+        }
+        for cmd in cmds {
+            if matches!(cmd, Cmd::Edit(_)) {
+                // It may have been asked for in the chat's window, and opens in this one.
+                self.window.focus_window();
+            }
+            self.command(cmd, runtime, proxy);
+        }
+        self.redraw();
+    }
+
+    /// Both windows, after something changed that either may show.
+    fn redraw(&mut self) {
+        self.window.request_redraw();
+        if let Some(chat) = &mut self.chat {
+            chat.redraw();
         }
     }
 
@@ -1797,7 +1890,7 @@ impl Browser {
         }
         self.lesson_bot = self.tab(id).map(|t| t.bot.clone()).unwrap_or(bots::MAIN.into());
         self.shell.teach.tab = Some(id);
-        // At the right side it leaves the page free, and in full size it shows a picture of it.
+        // Elsewhere it leaves the page free.
         if self.shell.settings.chat == ChatMode::Float {
             self.shell.chat.open = false;
         }
@@ -1835,7 +1928,7 @@ impl Browser {
             let webview = tab.webview.id();
             self.inbox.agents.borrow_mut().remove(&webview);
         }
-        self.window.request_redraw();
+        self.redraw();
     }
 
     fn close(&mut self, id: u64) {
