@@ -1,8 +1,27 @@
 # 9Flow
 
-A free, open-source AI browser for macOS and Windows, written in Rust and built for the community. Describe a goal in plain language; 9Flow plans the steps, works across websites and apps, and returns the result.
+**Teach your browser once, run it every day.**
 
-> **Status:** early prototype, macOS only so far, built from source. See [Try the prototype](#try-the-prototype) for what exists; the planned features below are design goals.
+9Flow is a free, open-source browser for automating work on websites, written in Rust and built for the community. Show it a task once, save the steps as a flow, and run that flow again whenever you need it. Its mission is to turn manual steps into automatic, accurate ones, and to use fewer AI tokens on later runs.
+
+9Flow was previously named 9Agent.
+
+> **Status:** early prototype, macOS only so far, built from source. Windows is planned. [Try the prototype](#try-the-prototype) says what works today.
+
+## How it works
+
+1. **Teach:** open a website and tell the agent what to do in your own words. It performs each step on the page, and you correct any step that is wrong. You can also build a flow by hand.
+2. **Save:** the steps, your instructions, and your corrections become a flow.
+3. **Run:** start the flow yourself, put it on a schedule, or let another agent call it. Agents can work on several tabs at once, following the steps you defined.
+4. **Share:** package a flow so that other people can use it and adapt it.
+
+## Design goals
+
+- **Accurate repeat runs:** replay remembered steps and call the AI model only when it is needed, so later runs use fewer tokens.
+- **Visible work:** show every action in the browser, with a separate cursor for each agent.
+- **Your choice of permissions:** you decide for each flow which actions need your approval. A flow you receive from someone else does not bring its own permissions.
+- **An independent browser:** build on the [Servo](https://servo.org) web engine, not Chromium.
+- **Local data:** keep flows and reports on your device. Pages that an agent reads are sent to the AI model you choose.
 
 ## Try the prototype
 
@@ -74,24 +93,14 @@ target/debug/9flow help
 - Local addresses are blocked. To let an agent test your own site, add `--allow http://localhost:3000`. `--site example.com` limits it to that site, and `--read-only` makes it refuse steps such as buy or send. `--home FOLDER` uses other flows.
 - Only programs of your own user account can come in, through a file in the `profile` folder. There is no network port.
 
-## Planned features
+### Planned
 
-- **Deep Action:** breaks a goal into steps and carries them out on websites and in apps, such as clicking, filling in forms, scheduling, and posting. Tasks can run in a separate window.
-- **Deep Search:** gathers information from public pages and from accounts the user is signed in to (X, Reddit, email, CRM), then compiles it into a report.
-- **Local memory:** stores data on the user's device by default and encrypts login credentials.
-
-## Working with other agents
-
-9Flow is meant to be an open tool in a wider agent ecosystem, not only a standalone browser. There are two modes; the second is still planned:
-
-- **Controlled by other agents:** an external agent uses 9Flow as its browser, sending it goals or individual actions and receiving the results.
-- **Running other agents inside 9Flow:** users connect the agents they already use and run them directly in the browser.
-
-The first mode works today, over MCP and from a terminal. In both modes, the user should decide which agents get access, which sites and accounts they can use, and which actions need approval.
+- **Running other agents inside 9Flow:** you connect the agents you already use and run them in the browser.
+- **Windows,** and an app to download instead of building it.
 
 ## Use cases
 
-- **Shopping:** compare products, prices, and reviews across stores, then prepare an order for the user to approve
+- **Shopping:** compare products, prices, and reviews across stores, then prepare or place an order within the permissions you set
 - **Lead generation:** find potential customers that match a target profile and organize them into a list
 - **Market research:** collect and summarize market data, trends, and customer feedback
 - **Competitor analysis:** track and compare competitors' products, pricing, and messaging
@@ -100,7 +109,7 @@ The first mode works today, over MCP and from a terminal. In both modes, the use
 
 ## Known limits
 
-Browser agents can misread complex layouts, repeat steps, or stop at a CAPTCHA. Malicious web pages can also try to take control of an agent (prompt injection). Supervise the agent while it runs, especially before it sends, posts, or pays for anything.
+Browser agents can misread complex layouts, repeat steps, or stop at a CAPTCHA. Malicious web pages can also try to take control of an agent (prompt injection). Servo is still young, so some websites may look wrong or not work. Test a new flow while you watch before you let it run by itself, especially if it sends, posts, or pays for anything.
 
 When collecting data about people or companies, follow each site's terms and the privacy laws that apply. Test only websites and software you own or have permission to test.
 
@@ -110,8 +119,8 @@ When collecting data about people or companies, follow each site's terms and the
 
 ## Development
 
-9Flow uses [Rust](https://www.rust-lang.org/tools/install) and Cargo. Run `cargo test` and `cargo clippy` before sending a change.
+9Flow uses [Rust](https://www.rust-lang.org/tools/install) and Cargo. See [Try the prototype](#try-the-prototype) to build it. Run `cargo test` and `cargo clippy` before sending a change. What was decided, tested and left open is in [docs/uss/servo-prototype.md](docs/uss/servo-prototype.md).
 
 ## License
 
-Released under the [MIT License](LICENSE). Servo is a separate project under the [MPL 2.0](https://github.com/servo/servo/blob/main/LICENSE). The three parts of it that 9Flow changes, with those changes, are in [vendor](vendor) under the same license.
+Released under the [MIT License](LICENSE). Servo is a separate project under the [MPL 2.0](vendor/LICENSE-MPL-2.0). The three parts of it that 9Flow changes, with those changes, are in [vendor](vendor) under that license, not MIT.

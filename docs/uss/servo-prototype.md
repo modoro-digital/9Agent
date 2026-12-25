@@ -3,7 +3,7 @@
 **Task:** servo-prototype
 **Opened:** 2026-12-24
 **Status:** In Progress
-**Branch:** `claude/servo-prototype`  ·  **PR:** none yet
+**Branch:** `claude/servo-prototype`  ·  **PR:** to `main`, 2026-12-25
 
 ## Intake gate
 - [x] **Scope:** new Rust desktop app in this repository; no existing code to change
