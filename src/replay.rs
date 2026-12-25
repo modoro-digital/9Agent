@@ -21,12 +21,13 @@ use tokio::sync::oneshot;
 use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
-use crate::agent::{self, Action, Job, Kit, Msg, Part, Provider, Target};
+use crate::agent::{self, Action, Job, Kit, Msg, Part, Target};
 use crate::branch;
 use crate::changes;
 use crate::flow::{ANY, Kind, ScriptStep, Step, Take};
 use crate::history;
 use crate::proof::{self, Proof};
+use crate::providers::Provider;
 use crate::sends;
 use crate::tab;
 
@@ -45,6 +46,8 @@ pub struct Model {
     pub provider: Provider,
     pub key: String,
     pub name: String,
+    /// Takes over where this one has reached its limit.
+    pub backup: Option<Box<Model>>,
 }
 
 /// Why a step could not be repeated.

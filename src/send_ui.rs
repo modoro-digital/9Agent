@@ -7,6 +7,7 @@ use egui::{RichText, Ui};
 
 use crate::composio::{Account, Call, News, Tool};
 use crate::flow::{Flow, Kind};
+use crate::lang::{said, tr};
 use crate::look;
 use crate::sends::Place;
 
@@ -62,10 +63,13 @@ impl Form {
         self.note = None;
         match news {
             News::Accounts(Ok(all)) if all.is_empty() => {
-                self.note = Some(Err("No app is connected yet. Connect one on composio.dev, then load again.".into()));
+                self.note =
+                    Some(Err(tr!("No app is connected yet. Connect one on composio.dev, then load again.").into()));
             }
             News::Accounts(Ok(all)) => (self.accounts, self.account, self.tools) = (all, 0, vec![]),
-            News::Tools(Ok(all)) if all.is_empty() => self.note = Some(Err("Nothing found. Try other words.".into())),
+            News::Tools(Ok(all)) if all.is_empty() => {
+                self.note = Some(Err(tr!("Nothing found. Try other words.").into()))
+            }
             News::Tools(Ok(all)) => {
                 (self.tools, self.tool) = (all, 0);
                 self.typed = self.tools[0].first_guess();
@@ -87,10 +91,12 @@ impl Form {
                 let folder = text.strip_prefix("~/").map_or(PathBuf::from(text), |rest| user.join(rest));
                 Place::Folder { folder }
             }
-            To::Webhook => Place::Webhook { url: self.url.trim().parse().map_err(|_| "Enter the webhook's address.")? },
+            To::Webhook => {
+                Place::Webhook { url: self.url.trim().parse().map_err(|_| tr!("Enter the webhook's address."))? }
+            }
             To::Composio => {
-                let account = self.accounts.get(self.account).ok_or("Load your apps first.")?;
-                let tool = self.tools.get(self.tool).ok_or("Choose what to do in the app.")?;
+                let account = self.accounts.get(self.account).ok_or(tr!("Load your apps first."))?;
+                let tool = self.tools.get(self.tool).ok_or(tr!("Choose what to do in the app."))?;
                 Place::Composio(Call {
                     app: account.app.clone(),
                     account: account.id.clone(),
@@ -111,8 +117,8 @@ pub fn section(ui: &mut Ui, path: &Path, flow: &Flow, form: &mut Form, cmds: &mu
     }
     let sends: Vec<_> = flow.steps.iter().filter(|s| s.kind == Kind::Send).collect();
     let title = match sends.len() {
-        0 => "Send the report".to_owned(),
-        n => format!("Send the report: {n}"),
+        0 => tr!("Send the report").to_owned(),
+        n => tr!("Send the report: {}", n),
     };
     egui::CollapsingHeader::new(title).id_salt((path, "send")).show(ui, |ui| {
         let open = |form: &mut Form, step: Option<String>| {
@@ -122,13 +128,13 @@ pub fn section(ui: &mut Ui, path: &Path, flow: &Flow, form: &mut Form, cmds: &mu
         for step in sends {
             match &step.place {
                 Some(place) => drop(ui.label(place.words())),
-                None => drop(ui.colored_label(look::warn(), format!("{}: choose where", step.name))),
+                None => drop(ui.colored_label(look::warn(), tr!("{}: choose where", step.name))),
             }
             ui.horizontal(|ui| {
-                if ui.small_button("Change").clicked() {
+                if ui.small_button(tr!("Change")).clicked() {
                     open(form, Some(step.name.clone()));
                 }
-                if ui.small_button("Remove").clicked() {
+                if ui.small_button(tr!("Remove")).clicked() {
                     cmds.push(Cmd::Remove { flow: path.to_owned(), step: step.name.clone() });
                 }
             });
@@ -136,7 +142,7 @@ pub fn section(ui: &mut Ui, path: &Path, flow: &Flow, form: &mut Form, cmds: &mu
         match &form.of {
             Some((of, _)) if of == path => fill_in(ui, form, cmds),
             _ => {
-                if ui.button("Add a place").clicked() {
+                if ui.button(tr!("Add a place")).clicked() {
                     open(form, None);
                 }
             }
@@ -146,9 +152,9 @@ pub fn section(ui: &mut Ui, path: &Path, flow: &Flow, form: &mut Form, cmds: &mu
 
 fn fill_in(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut form.to, To::Folder, "Folder");
-        ui.selectable_value(&mut form.to, To::Webhook, "Webhook");
-        ui.selectable_value(&mut form.to, To::Composio, "App");
+        ui.selectable_value(&mut form.to, To::Folder, tr!("Folder"));
+        ui.selectable_value(&mut form.to, To::Webhook, tr!("Webhook"));
+        ui.selectable_value(&mut form.to, To::Composio, tr!("App"));
     });
     match form.to {
         To::Folder => {
@@ -156,30 +162,33 @@ fn fill_in(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
         }
         To::Webhook => {
             wide(ui, &mut form.url, "https://");
-            small(ui, "Works with Slack, Discord, n8n, Zapier and Make. Anyone who has this address can send to it.");
+            small(
+                ui,
+                tr!("Works with Slack, Discord, n8n, Zapier and Make. Anyone who has this address can send to it."),
+            );
         }
         To::Composio => app(ui, form, cmds),
     }
     let place = form.place();
     ui.horizontal(|ui| {
-        if ui.add_enabled(place.is_ok(), egui::Button::new("Send a test")).clicked()
+        if ui.add_enabled(place.is_ok(), egui::Button::new(tr!("Send a test"))).clicked()
             && let Ok(place) = &place
         {
-            form.note = Some(Ok("Sending".into()));
+            form.note = Some(Ok(tr!("Sending").into()));
             cmds.push(Cmd::Try(place.clone()));
         }
-        let save = ui.add_enabled(place.is_ok(), egui::Button::new("Save"));
-        if save.on_hover_text("From then on, every run sends its report there without asking").clicked()
+        let save = ui.add_enabled(place.is_ok(), egui::Button::new(tr!("Save")));
+        if save.on_hover_text(tr!("From then on, every run sends its report there without asking")).clicked()
             && let (Ok(place), Some((flow, step))) = (&place, &form.of)
         {
             cmds.push(Cmd::Add { flow: flow.clone(), step: step.clone(), place: place.clone() });
         }
-        if ui.button("Cancel").clicked() {
+        if ui.button(tr!("Cancel")).clicked() {
             form.close();
         }
     });
     match &form.note {
-        Some(Ok(note)) => drop(ui.colored_label(look::good(), note)),
+        Some(Ok(note)) => drop(ui.colored_label(look::good(), said(note))),
         Some(Err(e)) => drop(ui.colored_label(look::warn(), e)),
         None => {}
     }
@@ -188,22 +197,24 @@ fn fill_in(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
 fn app(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
     small(
         ui,
-        "Sends through Composio, a service of another company. It holds your sign-ins to these apps and sees each report. \
-         Connect your apps on composio.dev first.",
+        tr!(
+            "Sends through Composio, a service of another company. It holds your sign-ins to these apps and sees each report. \
+         Connect your apps on composio.dev first."
+        ),
     );
     if form.accounts.is_empty() {
         #[cfg(target_os = "macos")]
         {
-            let field = look::entry(&mut form.key).password(true).hint_text("Composio API key");
+            let field = look::entry(&mut form.key).password(true).hint_text(tr!("Composio API key"));
             ui.add(field.desired_width(f32::INFINITY));
         }
         ui.horizontal(|ui| {
             #[cfg(target_os = "macos")]
-            if ui.add_enabled(!form.key.trim().is_empty(), egui::Button::new("Save key")).clicked() {
+            if ui.add_enabled(!form.key.trim().is_empty(), egui::Button::new(tr!("Save key"))).clicked() {
                 cmds.push(Cmd::SaveKey(std::mem::take(&mut form.key).trim().to_owned()));
             }
-            if ui.button("Load my apps").clicked() {
-                form.note = Some(Ok("Loading".into()));
+            if ui.button(tr!("Load my apps")).clicked() {
+                form.note = Some(Ok(tr!("Loading").into()));
                 cmds.push(Cmd::Accounts);
             }
         });
@@ -223,11 +234,11 @@ fn app(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
         form.tools.clear();
     }
     ui.horizontal(|ui| {
-        ui.add(look::entry(&mut form.search).hint_text("send message").desired_width(130.));
-        if ui.button("Find actions").clicked() {
+        ui.add(look::entry(&mut form.search).hint_text(tr!("send message")).desired_width(130.));
+        if ui.button(tr!("Find actions")).clicked() {
             let words = form.search.trim();
             let search = if words.is_empty() { "send message" } else { words }.to_owned();
-            form.note = Some(Ok("Looking".into()));
+            form.note = Some(Ok(tr!("Looking").into()));
             cmds.push(Cmd::Tools { app: form.accounts[form.account].app.clone(), search });
         }
     });
@@ -242,14 +253,14 @@ fn app(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
     if before != form.tool {
         form.typed = tool.first_guess();
     }
-    small(ui, "{report} is the text, {title} the flow's name, {rows} the rows of its table.");
+    small(ui, tr!("{report} is the text, {title} the flow's name, {rows} the rows of its table."));
     for input in &tool.inputs {
         let Some(text) = form.typed.get_mut(&input.name) else { continue };
         let star = if input.needed { " *" } else { "" };
         ui.label(format!("{}{star}", input.name)).on_hover_text(&input.about);
         wide(ui, text, &input.kind);
     }
-    ui.menu_button("More fields", |ui| {
+    ui.menu_button(tr!("More fields"), |ui| {
         egui::ScrollArea::vertical().max_height(240.).show(ui, |ui| {
             for input in &tool.inputs {
                 if !form.typed.contains_key(&input.name) && ui.button(&input.name).on_hover_text(&input.about).clicked()

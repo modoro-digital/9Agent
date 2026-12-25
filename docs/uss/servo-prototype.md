@@ -320,3 +320,21 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
     problems, run again, and an old run with its pictures being deleted.
   - Known: runs from before have no steps, a run cut off by quitting 9Flow is not written down, and flows without steps, such
     as the sample with three scripted agents, show none.
+- 2026-12-25: Settings on a screen of its own with AI models, General and Other agents (`src/settings_ui.rs`), as the owner asked,
+  after the layout of an accounts screen they sent. Five more providers through one client for OpenAI's chat format
+  (`src/providers.rs`, `src/chat_api.rs`). Signing in to ChatGPT goes through `codex app-server` (`src/codex_account.rs`),
+  OpenAI's documented interface for other programs. Another provider can take over at a limit, never another account of the
+  same one.
+  - Tested in the running window with stand-ins for Codex and Ollama: signing in, account and usage, choosing models, a flow
+    run by the Ollama one, a used-up GPT plan with and without a backup. The real Codex was asked for its account, models and
+    limits, and a real sign-in was started and cancelled.
+  - Not tested: signing in to the end with a real account, and real runs with Gemini, Grok, DeepSeek, OpenRouter and Ollama,
+    for which there were no keys and no model here.
+  - Later, if wanted: OpenAI also lets open-source apps register for plan usage directly, without Codex.
+  - The chat bubble starts in the bottom right corner.
+- 2026-12-25: The chat in three modes, as the owner named them: Float, Right side, Full size (`src/chat.rs`). Languages
+  (`src/lang.rs`, `lang/vi.toml`): English is the source, Vietnamese the first translation, and a test finds texts that a
+  language lacks. What is written to disk stays English and is translated where a person sees it.
+  - Tested in the running window: the modes, the live picture in full size, the divider and its narrowest width, switching
+    the language without a restart, and home, flows, history, editor and settings in Vietnamese.
+  - Known: the default bot is called "Main bot" in every language, since its name is saved.

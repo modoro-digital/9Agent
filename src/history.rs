@@ -101,18 +101,16 @@ pub fn summary(runs: &[&Run]) -> Option<String> {
     let last = runs.last()?;
     let recent = &runs[runs.len().saturating_sub(10)..];
     let good = recent.iter().filter(|r| r.error.is_none()).count();
-    let how = match &last.error {
-        None => "worked",
-        Some(_) if last.stopped() => "was stopped",
-        Some(_) => "failed",
-    };
-    let when = last.started.format("%d %b %H:%M");
-    Some(format!(
-        "Last run {when} {how}, {} s, {} tokens. {good} of the last {} worked.",
-        last.seconds,
-        last.tokens_in + last.tokens_out,
-        recent.len()
-    ))
+    // Whole sentences, and the date in numbers, so that `lang.rs` can translate them.
+    let (when, took) = (last.started.format("%Y-%m-%d %H:%M"), last.seconds);
+    let (tokens, all) = (last.tokens_in + last.tokens_out, recent.len());
+    Some(match &last.error {
+        None => format!("Last run {when} worked, {took} s, {tokens} tokens. {good} of the last {all} worked."),
+        Some(_) if last.stopped() => {
+            format!("Last run {when} was stopped, {took} s, {tokens} tokens. {good} of the last {all} worked.")
+        }
+        Some(_) => format!("Last run {when} failed, {took} s, {tokens} tokens. {good} of the last {all} worked."),
+    })
 }
 
 #[cfg(test)]

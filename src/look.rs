@@ -4,6 +4,7 @@
 //! an agent does. Left out: a setting for light or dark, because 9Flow follows the system; and dark websites, because the
 //! engine then writes in white on the white floor of every page that names no colors.
 
+use crate::lang::tr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -300,7 +301,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, on: bool, about: &str) ->
 
 /// The round button that starts or stops a flow.
 pub fn play_button(ui: &mut Ui, runs: bool) -> Response {
-    let about = if runs { "Stop" } else { "Run" };
+    let about = if runs { tr!("Stop") } else { tr!("Run") };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, about));
     let strong = runs || response.hovered();

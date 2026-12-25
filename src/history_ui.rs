@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use egui::{Align, Color32, ComboBox, FontId, Frame, Label, Layout, Margin, Panel, ScrollArea, Sense, Ui, Vec2, pos2};
 
 use crate::history::Run;
+use crate::lang::{said, tr};
 use crate::look::{self, Icon};
 use crate::tab::Tab;
 use crate::ui::{Cmd, Shell, running, short, when};
@@ -54,10 +55,10 @@ fn problem(run: &Run) -> bool {
 
 fn outcome(run: &Run) -> (&'static str, Color32) {
     match () {
-        () if run.stopped() => ("Stopped", look::muted()),
-        () if run.error.is_some() => ("Failed", look::bad()),
-        () if problem(run) => ("Worked in part", look::warn()),
-        () => ("Worked", look::good()),
+        () if run.stopped() => (tr!("Stopped"), look::muted()),
+        () if run.error.is_some() => (tr!("Failed"), look::bad()),
+        () if problem(run) => (tr!("Worked in part"), look::warn()),
+        () => (tr!("Worked"), look::good()),
     }
 }
 
@@ -80,11 +81,11 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], view: &mut View) -> bo
     let head = Frame::new().fill(look::panel()).inner_margin(Margin::symmetric(20, 12));
     Panel::top("history head").frame(head).show_inside(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(look::title("History", 18.));
+            ui.label(look::title(tr!("History"), 18.));
             ui.add_space(12.);
             filters(ui, shell, view);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                open = !look::icon_button(ui, Icon::Close, 28., false, "Close the history").clicked();
+                open = !look::icon_button(ui, Icon::Close, 28., false, tr!("Close the history")).clicked();
             });
         });
     });
@@ -114,9 +115,11 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], view: &mut View) -> bo
             ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| details(ui, shell, tabs, view, &run));
         }
         None if shell.runs.is_empty() => {
-            drop(ui.label("Nothing has run yet. Every run of a flow is written down here, also those on a schedule."));
+            drop(ui.label(tr!(
+                "Nothing has run yet. Every run of a flow is written down here, also those on a schedule."
+            )));
         }
-        None => drop(ui.label("No run fits what you chose above.")),
+        None => drop(ui.label(tr!("No run fits what you chose above."))),
     });
     open
 }
@@ -124,17 +127,17 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], view: &mut View) -> bo
 fn filters(ui: &mut Ui, shell: &Shell, view: &mut View) {
     let before = (view.bot.clone(), view.flow.clone(), view.problems);
     if let Some(bots) = shell.bots.as_ref().ok().filter(|b| b.all.len() > 1) {
-        let now = view.bot.as_ref().and_then(|id| bots.get(id)).map_or("Every bot", |b| &b.name);
+        let now = view.bot.as_ref().and_then(|id| bots.get(id)).map_or(tr!("Every bot"), |b| &b.name);
         ComboBox::from_id_salt("history bot").selected_text(short(now, 20)).show_ui(ui, |ui| {
-            ui.selectable_value(&mut view.bot, None, "Every bot");
+            ui.selectable_value(&mut view.bot, None, tr!("Every bot"));
             for bot in &bots.all {
                 ui.selectable_value(&mut view.bot, Some(bot.id.clone()), &bot.name);
             }
         });
     }
-    let now = view.flow.as_ref().map_or("Every flow".into(), |f| name(shell, f));
+    let now = view.flow.as_ref().map_or(tr!("Every flow").into(), |f| name(shell, f));
     ComboBox::from_id_salt("history flow").width(180.).selected_text(short(&now, 26)).show_ui(ui, |ui| {
-        ui.selectable_value(&mut view.flow, None, "Every flow");
+        ui.selectable_value(&mut view.flow, None, tr!("Every flow"));
         // Of the runs and not of the flows there are: one may have been deleted since.
         let mut files: Vec<_> = shell.runs.iter().map(|r| &r.flow).collect();
         files.sort();
@@ -149,7 +152,7 @@ fn filters(ui: &mut Ui, shell: &Shell, view: &mut View) {
     if before.0 != view.bot {
         view.flow = None;
     }
-    look::check(ui, &mut view.problems, "Only problems");
+    look::check(ui, &mut view.problems, tr!("Only problems"));
     if before != (view.bot.clone(), view.flow.clone(), view.problems) {
         view.chosen = None;
         view.pictures.clear();
@@ -179,23 +182,23 @@ fn details(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], view: &mut View, run: &
     ui.horizontal_wrapped(|ui| {
         ui.colored_label(color, how);
         let by = match run.by.as_str() {
-            "schedule" => "by its schedule".into(),
-            other => format!("by {}", short(other, 40)),
+            "schedule" => tr!("by its schedule").into(),
+            other => tr!("by {}", short(other, 40)),
         };
         let bots = shell.bots.as_ref().ok().filter(|b| b.all.len() > 1);
-        let bot = bots.map(|b| format!(", with {}", b.of(&run.flow).name)).unwrap_or_default();
-        let at = run.started.format("%-d %B %Y, %H:%M");
-        ui.label(look::small(format!("Started {at} {by}{bot}. It took {}.", time(run.seconds))));
+        let bot = bots.map(|b| tr!(", with {}", b.of(&run.flow).name)).unwrap_or_default();
+        let at = run.started.format(tr!("%-d %B %Y, %H:%M"));
+        ui.label(look::small(tr!("Started {} {}{}. It took {}.", at, by, bot, time(run.seconds))));
     });
     let cost = match (run.calls, run.tokens_in + run.tokens_out) {
-        (0, _) => "It needed no AI.".into(),
-        (1, tokens) => format!("It asked the AI once, for {tokens} tokens."),
-        (calls, tokens) => format!("It asked the AI {calls} times, for {tokens} tokens."),
+        (0, _) => tr!("It needed no AI.").into(),
+        (1, tokens) => tr!("It asked the AI once, for {} tokens.", tokens),
+        (calls, tokens) => tr!("It asked the AI {} times, for {} tokens.", calls, tokens),
     };
     ui.label(look::small(cost));
     if let Some(why) = run.error.as_ref().filter(|_| !run.stopped()) {
         ui.add_space(4.);
-        ui.add(Label::new(egui::RichText::new(why).color(look::bad())).wrap());
+        ui.add(Label::new(egui::RichText::new(said(why)).color(look::bad())).wrap());
     }
     ui.add_space(6.);
     ui.horizontal_wrapped(|ui| {
@@ -203,28 +206,28 @@ fn details(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], view: &mut View, run: &
         let works = flow.is_some_and(|(path, _)| running(tabs, path).is_some());
         let ready = flow.and_then(|(_, f)| f.clone().ok()).filter(|_| !works);
         let about = match (works, &ready) {
-            (true, _) => "It is running now",
-            (_, None) => "This flow is gone or cannot be read",
-            _ => "Runs the flow as it is today",
+            (true, _) => tr!("It is running now"),
+            (_, None) => tr!("This flow is gone or cannot be read"),
+            _ => tr!("Runs the flow as it is today"),
         };
-        let again = ui.add_enabled(ready.is_some(), look::primary("Run again"));
+        let again = ui.add_enabled(ready.is_some(), look::primary(tr!("Run again")));
         if again.on_hover_text(about).on_disabled_hover_text(about).clicked() {
             shell.cmds.extend(ready.map(Cmd::Run));
         }
         if let Some(report) = &run.report {
             let there = report.exists();
-            let button = ui.add_enabled(there, egui::Button::new("Open report"));
-            if button.on_disabled_hover_text("The report is not in its place any more").clicked() {
+            let button = ui.add_enabled(there, egui::Button::new(tr!("Open report")));
+            if button.on_disabled_hover_text(tr!("The report is not in its place any more")).clicked() {
                 shell.cmds.push(Cmd::OpenReport(report.clone()));
             }
         }
     });
     ui.add_space(14.);
     if run.steps.is_empty() {
-        ui.label(look::small("There is no list of steps for this run."));
+        ui.label(look::small(tr!("There is no list of steps for this run.")));
         return;
     }
-    ui.label(look::title("Steps", 14.));
+    ui.label(look::title(tr!("Steps"), 14.));
     for step in &run.steps {
         ui.add_space(4.);
         Frame::new().fill(look::card()).corner_radius(12).inner_margin(12).show(ui, |ui| {
@@ -239,12 +242,12 @@ fn details(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], view: &mut View, run: &
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(look::small(format!("{:.1} s", step.seconds)));
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(Label::new(&step.name).truncate());
+                        ui.add(Label::new(said(&step.name)).truncate());
                     });
                 });
             });
             if let Some(why) = &step.problem {
-                ui.add(Label::new(egui::RichText::new(why).color(look::bad())).wrap());
+                ui.add(Label::new(egui::RichText::new(said(why)).color(look::bad())).wrap());
             }
             if let Some(file) = &step.picture {
                 picture(ui, view, file, &mut shell.cmds);
@@ -265,11 +268,11 @@ fn picture(ui: &mut Ui, view: &mut View, file: &Path, cmds: &mut Vec<Cmd>) {
     let ctx = ui.ctx().clone();
     let picture = view.pictures.entry(file.to_owned()).or_insert_with(|| load(&ctx, file));
     let Some(picture) = picture else {
-        ui.label(look::small("Its picture is gone."));
+        ui.label(look::small(tr!("Its picture is gone.")));
         return;
     };
     let image = egui::Image::new(&*picture).max_width(PICTURE).corner_radius(8).sense(Sense::click());
-    let shown = ui.add(image).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the picture");
+    let shown = ui.add(image).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Open the picture"));
     if shown.clicked() {
         cmds.push(Cmd::OpenReport(file.to_owned()));
     }
@@ -286,9 +289,9 @@ fn load(ctx: &egui::Context, file: &Path) -> Option<egui::TextureHandle> {
 
 fn time(seconds: u64) -> String {
     match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
-        (0, 0, s) => format!("{s} s"),
-        (0, m, s) => format!("{m} min {s} s"),
-        (h, m, _) => format!("{h} h {m} min"),
+        (0, 0, s) => tr!("{} s", s),
+        (0, m, s) => tr!("{} min {} s", m, s),
+        (h, m, _) => tr!("{} h {} min", h, m),
     }
 }
 

@@ -10,6 +10,8 @@ use std::sync::{Mutex, MutexGuard};
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeDelta, Weekday};
 use serde::{Deserialize, Serialize};
 
+use crate::lang::tr;
+
 const FILE: &str = "schedules.toml";
 /// Shorter would load the site more than it helps, and runs would hardly end in between.
 const EVERY_MIN: u32 = 5;
@@ -91,13 +93,26 @@ impl Schedule {
 
     /// For people, such as "Mon, Tue at 09:00".
     pub fn words(&self) -> String {
-        let days: Vec<_> = self.days.iter().map(Weekday::to_string).collect();
-        let days = if days.is_empty() { "Every day".to_owned() } else { days.join(", ") };
+        let days: Vec<_> = self.days.iter().map(|d| day(*d)).collect();
+        let days = if days.is_empty() { tr!("Every day").to_owned() } else { days.join(", ") };
         match self.every {
-            Some(n) if n % 60 == 0 => format!("{days}, every {} h", n / 60),
-            Some(n) => format!("{days}, every {n} min"),
-            None => format!("{days} at {}", self.at.join(", ")),
+            Some(n) if n % 60 == 0 => tr!("{}, every {} h", days, n / 60),
+            Some(n) => tr!("{}, every {} min", days, n),
+            None => tr!("{} at {}", days, self.at.join(", ")),
         }
+    }
+}
+
+/// In a few letters.
+pub fn day(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => tr!("Mon"),
+        Weekday::Tue => tr!("Tue"),
+        Weekday::Wed => tr!("Wed"),
+        Weekday::Thu => tr!("Thu"),
+        Weekday::Fri => tr!("Fri"),
+        Weekday::Sat => tr!("Sat"),
+        Weekday::Sun => tr!("Sun"),
     }
 }
 

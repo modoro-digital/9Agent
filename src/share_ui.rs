@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use egui::{RichText, Ui};
 
 use crate::flow::Flow;
+use crate::lang::tr;
 use crate::look;
 use crate::share::{self, Summary};
 
@@ -38,7 +39,7 @@ pub struct Desk {
 
 impl Desk {
     pub fn text(&self) -> Result<String, String> {
-        share::export(&self.out.as_ref().ok_or("Choose a flow to share first.")?.1)
+        share::export(&self.out.as_ref().ok_or(tr!("Choose a flow to share first."))?.1)
     }
 }
 
@@ -49,7 +50,7 @@ pub fn inputs(ui: &mut Ui, path: &Path, flow: &mut Flow, cmds: &mut Vec<Cmd>) {
         let empty = value.trim().is_empty();
         ui.colored_label(if empty { look::warn() } else { look::muted() }, input);
         let field = look::entry(value).id_salt((path, "input", input)).desired_width(f32::INFINITY);
-        if ui.add(field.hint_text("Fill this in")).lost_focus() {
+        if ui.add(field.hint_text(tr!("Fill this in"))).lost_focus() {
             cmds.push(Cmd::Set { flow: path.to_owned(), input: input.clone(), value: value.clone() });
         }
     }
@@ -58,7 +59,7 @@ pub fn inputs(ui: &mut Ui, path: &Path, flow: &mut Flow, cmds: &mut Vec<Cmd>) {
 }
 
 pub fn give(ui: &mut Ui, path: &Path, flow: &Flow, desk: &mut Desk, cmds: &mut Vec<Cmd>) {
-    let shown = egui::CollapsingHeader::new("Share").id_salt((path, "share")).show(ui, |ui| {
+    let shown = egui::CollapsingHeader::new(tr!("Share")).id_salt((path, "share")).show(ui, |ui| {
         if desk.out.as_ref().is_none_or(|(p, _)| p != path) {
             desk.out = Some((path.to_owned(), flow.clone()));
             desk.note = None;
@@ -66,31 +67,31 @@ pub fn give(ui: &mut Ui, path: &Path, flow: &Flow, desk: &mut Desk, cmds: &mut V
         let Some((_, copy)) = &mut desk.out else { return };
         small(
             ui,
-            "Makes a file for somebody else. Your sign-ins, approvals, schedule and places to send to stay here.",
+            tr!("Makes a file for somebody else. Your sign-ins, approvals, schedule and places to send to stay here."),
         );
         describe(ui, &share::summary(copy));
-        ui.label(RichText::new("Let the other person fill in").strong());
+        ui.label(RichText::new(tr!("Let the other person fill in")).strong());
         for input in &copy.inputs {
             ui.colored_label(look::good(), input);
         }
         ui.horizontal(|ui| {
-            ui.add(look::entry(&mut desk.replace).hint_text("Hanoi").desired_width(100.));
-            ui.label("as");
-            ui.add(look::entry(&mut desk.name).hint_text("City").desired_width(80.));
+            ui.add(look::entry(&mut desk.replace).hint_text(tr!("Hanoi")).desired_width(100.));
+            ui.label(tr!("as"));
+            ui.add(look::entry(&mut desk.name).hint_text(tr!("City")).desired_width(80.));
         });
-        if ui.button("Replace everywhere").clicked() {
+        if ui.button(tr!("Replace everywhere")).clicked() {
             desk.note = Some(share::make_input(copy, &desk.replace, desk.name.trim()).map(|n| {
                 desk.replace.clear();
                 desk.name.clear();
-                format!("Replaced in {n} place{}", if n == 1 { "" } else { "s" })
+                if n == 1 { tr!("Replaced in 1 place").into() } else { tr!("Replaced in {} places", n) }
             }));
         }
         ui.horizontal(|ui| {
             #[cfg(target_os = "macos")]
-            if ui.button("Save the file").clicked() {
+            if ui.button(tr!("Save the file")).clicked() {
                 cmds.push(Cmd::SaveAs(copy.name.clone()));
             }
-            if ui.button("Start over").clicked() {
+            if ui.button(tr!("Start over")).clicked() {
                 desk.note = None;
                 *copy = flow.clone();
             }
@@ -106,7 +107,7 @@ pub fn give(ui: &mut Ui, path: &Path, flow: &Flow, desk: &mut Desk, cmds: &mut V
 pub fn take(ui: &mut Ui, desk: &mut Desk, cmds: &mut Vec<Cmd>) {
     let Some(flow) = &desk.arrived else {
         #[cfg(target_os = "macos")]
-        if ui.button("Add a flow from a file").clicked() {
+        if ui.button(tr!("Add a flow from a file")).clicked() {
             cmds.push(Cmd::Choose);
         }
         if desk.out.is_none() {
@@ -114,13 +115,14 @@ pub fn take(ui: &mut Ui, desk: &mut Desk, cmds: &mut Vec<Cmd>) {
         }
         return;
     };
-    ui.label(RichText::new(format!("Add \"{}\"?", flow.name)).strong());
+    ui.label(RichText::new(tr!("Add \"{}\"?", flow.name)).strong());
     describe(ui, &share::summary(flow));
     if !flow.inputs.is_empty() {
-        ui.label(format!("You fill in: {}", flow.inputs.join(", ")));
+        ui.label(tr!("You fill in: {}", flow.inputs.join(", ")));
     }
-    small(ui, "Only add flows from people you trust. It asks you before steps such as buy or send.");
-    let (add, cancel) = ui.horizontal(|ui| (ui.button("Add this flow").clicked(), ui.button("Cancel").clicked())).inner;
+    small(ui, tr!("Only add flows from people you trust. It asks you before steps such as buy or send."));
+    let (add, cancel) =
+        ui.horizontal(|ui| (ui.button(tr!("Add this flow")).clicked(), ui.button(tr!("Cancel")).clicked())).inner;
     if add {
         cmds.push(Cmd::Add);
     } else if cancel {
@@ -129,26 +131,26 @@ pub fn take(ui: &mut Ui, desk: &mut Desk, cmds: &mut Vec<Cmd>) {
 }
 
 pub fn describe(ui: &mut Ui, s: &Summary) {
-    ui.label(format!("Opens: {}", s.sites.join(", ")));
+    ui.label(tr!("Opens: {}", s.sites.join(", ")));
     if s.inside {
-        ui.colored_label(look::warn(), "This is an address on your own computer or network.");
+        ui.colored_label(look::warn(), tr!("This is an address on your own computer or network."));
     }
     if s.any_site {
-        small(ui, "It may also follow links to any public site.");
+        small(ui, tr!("It may also follow links to any public site."));
     }
     if !s.types.is_empty() {
-        ui.label(format!("Types: {}", s.types.join(" | ")));
+        ui.label(tr!("Types: {}", s.types.join(" | ")));
     }
     if !s.presses.is_empty() {
-        ui.colored_label(look::warn(), format!("Presses: {}", s.presses.join(", ")));
+        ui.colored_label(look::warn(), tr!("Presses: {}", s.presses.join(", ")));
     }
     if !s.rules.is_empty() {
-        ui.colored_label(look::warn(), format!("Tells the AI before every step: {}", s.rules));
+        ui.colored_label(look::warn(), tr!("Tells the AI before every step: {}", s.rules));
     }
     if s.sends {
-        ui.label("Sends its report to a place that each person chooses.");
+        ui.label(tr!("Sends its report to a place that each person chooses."));
     }
-    egui::CollapsingHeader::new(format!("Its {} steps", s.steps.len())).id_salt("steps").show(ui, |ui| {
+    egui::CollapsingHeader::new(tr!("Its {} steps", s.steps.len())).id_salt("steps").show(ui, |ui| {
         for step in &s.steps {
             ui.label(step);
         }
