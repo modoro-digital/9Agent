@@ -1,0 +1,16 @@
+name = "Bars in three areas"
+
+[[agent]]
+name = "District 1"
+start = "https://duckduckgo.com/html/"
+steps = ["Search for bars in District 1, Ho Chi Minh City.", "Open 2 or 3 good results.", "Save a report of 5 bars: name, address, opening hours, price range, source link."]
+
+[[agent]]
+name = "District 3"
+start = "https://duckduckgo.com/html/"
+steps = ["Search for bars in District 3, Ho Chi Minh City.", "Open 2 or 3 good results.", "Save a report of 5 bars: name, address, opening hours, price range, source link."]
+
+[[agent]]
+name = "Thao Dien"
+start = "https://duckduckgo.com/html/"
+steps = ["Search for bars in Thao Dien, Ho Chi Minh City.", "Open 2 or 3 good results.", "Save a report of 5 bars: name, address, opening hours, price range, source link."]

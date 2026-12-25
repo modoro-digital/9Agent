@@ -1,0 +1,86 @@
+[package]
+name = "nineflow"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "An AI browser on the Servo engine, with visible agents working in parallel tabs"
+repository = "https://github.com/modoro-digital/9Flow"
+publish = false
+
+[[bin]]
+name = "9flow"
+path = "src/main.rs"
+
+[dependencies]
+# The engine. Pinned: Servo's embedding API still changes between releases.
+# Left out of its usual set: virtual reality, WebGPU, developer tools and running pages in processes of their own. Sites
+# ask before they use the first two, and 9Flow has no use for the others. WebGL stays, for maps.
+servo = { version = "=0.9.0", default-features = false, features = ["aws-lc-rs", "brotli-compression-stream", "bundled", "clipboard", "geolocation", "harfrust", "js_jit", "subtlecrypto", "webgl"] }
+winit = "0.30.13"
+euclid = "0.22"
+url = "2.5"
+# Servo needs a process-wide TLS provider installed by its embedder.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+# The logo, and test screenshots of the window (NINEFLOW_SHOTS).
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Browser UI around the page; same versions Servo's own shell uses.
+egui = "0.34.3"
+egui-winit = "0.34.3"
+egui_glow = { version = "0.34.3", features = ["winit"] }
+# Official Claude SDK. Async only, so agents run on a small Tokio runtime.
+anthropic = "0.5"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+# Waits for several agents of one flow. Already part of the build through Servo.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# Sends reports to webhooks and Composio. The version the Claude SDK already brings.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# Official MCP SDK: other agents drive the browser through it.
+rmcp = { version = "3.17", default-features = false, features = ["base64", "server", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Flow files.
+toml = "0.9"
+# Changes a setting in a flow file without losing the person's comments and layout.
+toml_edit = "0.25"
+
+# Times of day in the computer's time zone, for schedules. Already part of the build through Servo.
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Saves the API key in the Keychain. Already part of the build through Servo's TLS.
+security-framework = "3.7"
+# The icon in the menu bar, for working without a window. macOS's own interface for it would need its own event code.
+tray-icon = { version = "0.29", default-features = false }
+# Staying awake, choosing files, and showing the window without taking the keyboard. The versions winit and Servo already bring.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL"] }
+
+[dev-dependencies]
+anthropic = { version = "0.5", features = ["test-util"] }
+
+[target.'cfg(not(windows))'.dependencies]
+# Turns on the allocator Servo has built in for this. macOS's own keeps what pages have freed.
+servo-allocator = { version = "=0.9.0", features = ["use-jemalloc"] }
+# To tell it to give free memory back after each page. Already part of the build through the line above.
+tikv-jemalloc-sys = "0.6"
+
+[patch.crates-io]
+# Servo's painter with 9Flow's changes, marked "9Flow:" there: all tabs share one, and only the one in view is drawn.
+servo-paint = { path = "vendor/servo-paint" }
+# So that each bot has cookies and site data of its own.
+servo = { path = "vendor/servo" }
+servo-constellation = { path = "vendor/servo-constellation" }
+
+[profile.release]
+strip = true
+
+# Optimise the engine once; keep our own code quick to rebuild.
+[profile.dev]
+debug = false
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.servo-script]
+codegen-units = 16

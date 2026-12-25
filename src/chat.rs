@@ -1,0 +1,437 @@
+//! The chat with 9Flow: a window over the page that folds into a round bubble at the left or right edge.
+//!
+//! Drawn by 9Flow itself, never inside the page, so a website cannot read it, cover it or press its buttons.
+
+use std::path::PathBuf;
+
+use egui::{
+    Align, Align2, Area, Color32, CornerRadius, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Order,
+    Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2,
+};
+
+use crate::editor;
+use crate::flow::{Flow, Kind};
+use crate::tab::{State, Tab};
+use crate::teach::{Line, Status, Taught, Teach};
+use crate::ui::{BG, BLUE, Cmd, GOOD, MUTED, PANEL, RAISED, Shell, TEXT, VIOLET, WARN, approval, short};
+
+const BUBBLE: f32 = 60.;
+const EDGE: f32 = 14.;
+const WINDOW: Vec2 = Vec2::new(390., 660.);
+/// Lines of text stay readable in the full-size chat.
+const COLUMN: f32 = 760.;
+
+pub struct Chat {
+    pub open: bool,
+    full: bool,
+    left: bool,
+    /// How far down the bubble sits, from 0 to 1.
+    down: f32,
+    /// Where in the bubble the person took hold of it.
+    held: Option<Vec2>,
+    text: String,
+    focus: bool,
+    /// What the chat covered in the last frame. Clicks there are not for the page.
+    covers: Vec<Rect>,
+}
+
+impl Default for Chat {
+    fn default() -> Self {
+        let (open, full, left) = (false, false, false);
+        Self { open, full, left, down: 0.8, held: None, text: String::new(), focus: false, covers: vec![] }
+    }
+}
+
+impl Chat {
+    /// Whether the pointer, in points, belongs to the chat and not to the page under it.
+    pub fn has(&self, at: Pos2) -> bool {
+        self.held.is_some() || self.covers.iter().any(|r| r.contains(at))
+    }
+
+    /// Folds away while the agent works, so the page can be seen.
+    pub fn make_room(&mut self) {
+        if !self.full {
+            self.open = false;
+        }
+    }
+}
+
+pub fn draw(ui: &Ui, shell: &mut Shell, tabs: &[Tab], area: Rect) {
+    shell.chat.covers.clear();
+    let working = shell.teach.tab.and_then(|id| tabs.iter().find(|t| t.id == id));
+    if shell.chat.open {
+        window(ui, shell, working, area);
+        if shell.chat.full {
+            return;
+        }
+    }
+    bubble(ui, shell, working, area);
+}
+
+/// Read once and then kept by egui.
+fn logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = Id::new("logo");
+    if let Some(logo) = ctx.data(|d| d.get_temp(id)) {
+        return logo;
+    }
+    let bytes = include_bytes!("../assets/logo/chat-bubble/chat-bubble-168.png");
+    let image = image::load_from_memory(bytes).expect("part of the program").into_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    let logo = ctx.load_texture("logo", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, logo.clone()));
+    logo
+}
+
+fn bubble_at(chat: &Chat, area: Rect) -> Rect {
+    let x = if chat.left { area.left() + EDGE } else { area.right() - EDGE - BUBBLE };
+    let y = area.top() + EDGE + chat.down.clamp(0., 1.) * (area.height() - BUBBLE - 2. * EDGE).max(0.);
+    Rect::from_min_size(Pos2::new(x, y), Vec2::splat(BUBBLE))
+}
+
+fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
+    let ctx = ui.ctx();
+    let chat = &mut shell.chat;
+    // Steps aside when it would cover the spot the agent works on.
+    if let (Some(tab), None, false) = (working, chat.held, chat.open) {
+        let size = tab.screen.size();
+        let scale = Vec2::new(area.width() / size.width.max(1) as f32, area.height() / size.height.max(1) as f32);
+        let cursor = area.min + Vec2::new(tab.cursor.x * scale.x, tab.cursor.y * scale.y);
+        if bubble_at(chat, area).expand(40.).contains(cursor) {
+            chat.left = !chat.left;
+        }
+    }
+    let mut rect = bubble_at(chat, area);
+    let id = ui.id().with("bubble");
+    if let (Some(grip), Some(at)) = (chat.held, ctx.pointer_latest_pos()) {
+        let room = Rect::from_min_max(area.min, area.max - rect.size());
+        rect = Rect::from_min_size(room.clamp(at - grip), rect.size());
+        ctx.animate_value_with_time(id, rect.left(), 0.);
+    } else {
+        // Glides to the edge instead of jumping.
+        let x = ctx.animate_value_with_time(id, rect.left(), 0.2);
+        rect = Rect::from_min_size(Pos2::new(x, rect.top()), rect.size());
+    }
+    let waits = working.is_some_and(Tab::waits_for_person);
+    let area_id = Area::new(id).order(Order::Foreground).fixed_pos(rect.min).constrain(false);
+    let response = area_id
+        .show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
+            let (p, c, r) = (ui.painter(), rect.center(), BUBBLE / 2. - 3.);
+            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+            p.image(logo(ui.ctx()).id(), rect, whole, Color32::WHITE);
+            if working.is_some() && !waits {
+                let turn = ui.input(|i| i.time) as f32 * 5.;
+                let arc = (0..=20).map(|i| c + (r - 5.) * Vec2::angled(turn + i as f32 * 0.2)).collect();
+                p.add(Shape::line(arc, Stroke::new(3.0_f32, Color32::WHITE)));
+                ui.ctx().request_repaint();
+            }
+            if waits {
+                p.circle(rect.right_top() + Vec2::new(-9., 9.), 8., WARN, Stroke::new(3.0_f32, Color32::WHITE));
+            }
+            response.on_hover_text("Chat with 9Flow. Drag to move.")
+        })
+        .inner;
+    chat.covers.push(rect);
+    if response.drag_started() {
+        chat.held = ui.input(|i| i.pointer.press_origin()).map(|at| at - rect.min);
+    }
+    if response.drag_stopped() {
+        chat.held = None;
+        chat.left = rect.center().x < area.center().x;
+        chat.down = (rect.top() - area.top() - EDGE) / (area.height() - BUBBLE - 2. * EDGE).max(1.);
+    }
+    if response.clicked() {
+        chat.open = !chat.open;
+        chat.focus = chat.open;
+    }
+    if chat.open || chat.held.is_some() {
+        return;
+    }
+    let Some(tab) = working else { return };
+    let text = match tab.agent.as_ref().map(|a| &a.state) {
+        Some(State::NeedsPerson(what) | State::Approval(what)) => short(what, 70),
+        _ => match shell.teach.steps.iter().position(|s| s.status == Status::Now) {
+            Some(ix) => format!("Step {}: {}", ix + 1, short(&shell.teach.steps[ix].step.name, 50)),
+            None => "Working on it".into(),
+        },
+    };
+    let (pivot, at) = if chat.left {
+        (Align2::LEFT_CENTER, rect.right_center() + Vec2::new(10., 0.))
+    } else {
+        (Align2::RIGHT_CENTER, rect.left_center() - Vec2::new(10., 0.))
+    };
+    let says = Area::new(id.with("says")).order(Order::Foreground).pivot(pivot).fixed_pos(at).show(ctx, |ui| {
+        let button = egui::Button::new(RichText::new(text).color(Color32::WHITE))
+            .fill(PANEL)
+            .corner_radius(12)
+            .wrap_mode(egui::TextWrapMode::Extend);
+        ui.add(button.min_size(Vec2::new(0., 38.)))
+    });
+    chat.covers.push(says.response.rect);
+    if says.inner.clicked() {
+        chat.open = true;
+    }
+}
+
+fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
+    let chat = &shell.chat;
+    let rect = if chat.full {
+        area
+    } else {
+        let size = WINDOW.min(area.size() - Vec2::splat(2. * EDGE)).max(Vec2::splat(200.));
+        let bubble = bubble_at(chat, area);
+        let x = if chat.left { bubble.right() + EDGE } else { bubble.left() - EDGE - size.x };
+        let lowest = (area.bottom() - EDGE - size.y).max(area.top() + EDGE);
+        let y = (bubble.bottom() - size.y).clamp(area.top() + EDGE, lowest);
+        Rect::from_min_size(Pos2::new(x, y), size)
+    };
+    let radius = CornerRadius::same(if chat.full { 0 } else { 18 });
+    let layer = Area::new(ui.id().with("chat")).order(Order::Foreground).fixed_pos(rect.min).constrain(false);
+    layer.show(ui.ctx(), |ui| {
+        let (whole, _) = ui.allocate_exact_size(rect.size(), Sense::click());
+        ui.painter().rect(whole, radius, PANEL, Stroke::new(1.0_f32, VIOLET), egui::StrokeKind::Inside);
+        let column = whole.width().min(COLUMN);
+        let inner = Rect::from_center_size(whole.center(), Vec2::new(column, whole.height())).shrink(12.);
+        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            Panel::top("chat head").frame(Frame::new()).show_inside(ui, |ui| head(ui, shell));
+            let foot = Frame::new().inner_margin(Margin { top: 8, ..Margin::ZERO });
+            Panel::bottom("chat foot").frame(foot).show_inside(ui, |ui| composer(ui, shell, working));
+            ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| log(ui, shell, working));
+        });
+    });
+    shell.chat.covers.push(rect);
+}
+
+fn head(ui: &mut Ui, shell: &mut Shell) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("9Flow").size(17.).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Hide").on_hover_text("Fold into a bubble").clicked() {
+                shell.chat.open = false;
+                shell.chat.full = false;
+            }
+            if ui.button(if shell.chat.full { "Smaller" } else { "Full size" }).clicked() {
+                shell.chat.full = !shell.chat.full;
+            }
+        });
+    });
+    let teach = &mut shell.teach;
+    if !teach.steps.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label("Flow name");
+            ui.add(TextEdit::singleline(&mut teach.name).desired_width(f32::INFINITY));
+        });
+    }
+    ui.separator();
+}
+
+fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
+    let Shell { teach, flows, cmds, chat, .. } = shell;
+    if teach.log.is_empty() {
+        said(
+            ui,
+            "Tell me what to do on this page, in your own words. I will show you each step. If one is wrong, press Fix and say what to change.",
+        );
+    }
+    let (mut fix, mut remove) = (None, None);
+    for line in &teach.log {
+        match line {
+            Line::Agent(text) => said(ui, text),
+            Line::You(text) => {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    ui.set_max_width(ui.available_width() * 0.9);
+                    Frame::new().fill(Color32::from_rgb(36, 88, 196)).corner_radius(14).inner_margin(10).show(
+                        ui,
+                        |ui| {
+                            ui.with_layout(Layout::top_down(Align::Min), |ui| ui.label(text));
+                        },
+                    );
+                });
+            }
+            Line::Step(id) => {
+                let Some(ix) = teach.index(*id) else { continue };
+                match step(ui, ix, &teach.steps[ix], teach.fixing == Some(*id), working.is_some()) {
+                    Some(true) => fix = Some(*id),
+                    Some(false) => remove = Some(*id),
+                    None => {}
+                }
+            }
+            Line::Report(path) => {
+                if ui.button("Open the report").clicked() {
+                    cmds.push(Cmd::OpenReport(path.clone()));
+                }
+            }
+            Line::Flows => saved_flows(ui, flows, cmds),
+        }
+    }
+    if let Some(id) = fix {
+        teach.fixing = Some(id);
+        chat.focus = true;
+    }
+    if let Some(id) = remove {
+        teach.remove(id);
+    }
+    let Some(tab) = working else { return };
+    match tab.agent.as_ref().map(|a| &a.state) {
+        Some(State::NeedsPerson(what)) => {
+            ui.colored_label(WARN, what);
+            if ui.button("Continue").clicked() {
+                cmds.push(Cmd::Answer(tab.id, true));
+            }
+        }
+        Some(State::Approval(what)) => {
+            ui.colored_label(WARN, what);
+            approval(ui, tab, cmds);
+        }
+        _ => drop(ui.colored_label(MUTED, "Working on the page")),
+    }
+}
+
+fn said(ui: &mut Ui, text: &str) {
+    Frame::new().fill(RAISED).corner_radius(14).inner_margin(10).show(ui, |ui| ui.label(text));
+}
+
+/// Returns `true` for Fix and `false` for Remove.
+fn step(ui: &mut Ui, ix: usize, taught: &Taught, fixing: bool, busy: bool) -> Option<bool> {
+    let edge = match taught.status {
+        _ if fixing => WARN,
+        Status::Now => BLUE,
+        Status::Done => GOOD,
+        Status::Waiting => MUTED,
+    };
+    let frame = Frame::new().fill(BG).corner_radius(14).inner_margin(10).stroke(Stroke::new(1.5_f32, edge));
+    let shown = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(format!("{}. {}", ix + 1, taught.step.name)).strong());
+        ui.label(&taught.step.prompt);
+        let how = match taught.step.decide {
+            _ if taught.step.kind == Kind::Report => "The AI writes this on every run",
+            Some(false) => "Repeated from memory, without AI",
+            _ if taught.step.choose.is_some() => "Chosen by a rule on every run, without AI if the page allows it",
+            _ => "The AI decides on every run",
+        };
+        ui.label(RichText::new(how).size(12.).color(MUTED));
+        if !taught.step.notes.is_empty() {
+            ui.colored_label(WARN, format!("Remembered: {}", taught.step.notes));
+        }
+        if busy {
+            return None;
+        }
+        ui.push_id(taught.id, |ui| {
+            ui.horizontal(|ui| match (ui.button("Fix").clicked(), ui.button("Remove").clicked()) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            })
+            .inner
+        })
+        .inner
+    });
+    shown.inner
+}
+
+fn saved_flows(ui: &mut Ui, flows: &[(PathBuf, Result<Flow, String>)], cmds: &mut Vec<Cmd>) {
+    let mut any = false;
+    for (path, flow) in flows {
+        let Ok(flow) = flow else { continue };
+        any = true;
+        ui.push_id(path, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Run").clicked() {
+                    cmds.push(Cmd::Run(flow.clone()));
+                }
+                if !flow.steps.is_empty() && ui.button("Edit").clicked() {
+                    cmds.push(Cmd::Edit(editor::Cmd::Open(Some(path.clone()))));
+                }
+                ui.label(&flow.name);
+            })
+        });
+    }
+    if !any {
+        ui.colored_label(MUTED, "You have no saved flows yet.");
+    }
+}
+
+fn composer(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
+    ui.horizontal_wrapped(|ui| suggestions(ui, shell, working));
+    let Shell { teach, chat, cmds, .. } = shell;
+    let fixing = teach.fixing.and_then(|id| teach.index(id));
+    if let Some(ix) = fixing {
+        ui.horizontal(|ui| {
+            ui.colored_label(WARN, format!("Correcting step {}", ix + 1));
+            if ui.small_button("Cancel").clicked() {
+                teach.fixing = None;
+            }
+        });
+    }
+    let hint = match fixing {
+        Some(_) => "What should be different?",
+        None if teach.steps.is_empty() => "Search for… Sort by… Collect… Save a report…",
+        None => "Add more steps, or say what is wrong",
+    };
+    let field = ui.add(
+        TextEdit::multiline(&mut chat.text)
+            .hint_text(hint)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
+    );
+    if std::mem::take(&mut chat.focus) {
+        field.request_focus();
+    }
+    let enter = field.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+    let ready = working.is_none() && !chat.text.trim().is_empty();
+    let send = ui.add_enabled(ready, egui::Button::new(RichText::new("Send").color(TEXT)).fill(VIOLET));
+    if ready && (enter || send.clicked()) {
+        cmds.push(Cmd::Say(std::mem::take(&mut chat.text).trim().to_owned()));
+    }
+}
+
+/// What the person can tap instead of typing. Follows the situation.
+fn suggestions(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
+    let Shell { teach, chat, cmds, .. } = shell;
+    let mut offer = |text: &str| {
+        let button = egui::Button::new(text).fill(BG).stroke(Stroke::new(1.5_f32, VIOLET)).corner_radius(16);
+        ui.add(button).clicked()
+    };
+    if let Some(tab) = working {
+        if offer("Stop") {
+            cmds.push(Cmd::Stop(tab.id));
+        }
+        return;
+    }
+    if teach.fixing.is_some() {
+        return;
+    }
+    if teach.steps.is_empty() {
+        if offer("Help me create a Flow") {
+            teach.log.push(Line::You("Help me create a Flow".into()));
+            teach.agent_says(
+                "Open the website it should start on, then tell me here what to do, one step after another.",
+            );
+            chat.focus = true;
+        }
+        if offer("Build it by hand") {
+            cmds.push(Cmd::Edit(editor::Cmd::Open(None)));
+        }
+    } else {
+        if offer("Save as Flow") {
+            cmds.push(Cmd::SaveLesson);
+        }
+        if offer("Run it again") {
+            cmds.push(Cmd::RepeatLesson);
+        }
+        if offer("Start over") {
+            *teach = Teach::default();
+            return;
+        }
+    }
+    for (text, answer) in [("Run a Flow", "Which one?"), ("List my Flows", "These are your saved Flows.")] {
+        if offer(text) {
+            teach.log.push(Line::You(text.into()));
+            teach.agent_says(answer);
+            teach.log.push(Line::Flows);
+        }
+    }
+}
