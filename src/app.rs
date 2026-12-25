@@ -34,6 +34,7 @@ use crate::approvals;
 #[cfg(target_os = "macos")]
 use crate::background::Background;
 use crate::blocklist::{self, Blocklist};
+use crate::bot_file;
 use crate::bots::{self, Seat};
 use crate::bots_ui;
 use crate::branch;
@@ -250,7 +251,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Quit => event_loop.exit(),
             AppEvent::Composio(news) => b.shell.send.news(news),
-            AppEvent::Picked(cmd) => b.share(cmd, &self.proxy),
+            AppEvent::Picked(cmd) => b.command(cmd, &self.runtime, &self.proxy),
             AppEvent::Tried(result) => b.shell.send.note = Some(result),
             AppEvent::Show => b.show(true),
             // A start in the background also counts as coming to the front.
@@ -462,6 +463,10 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::DroppedFile(path) if path.extension().is_some_and(|e| e == share::EXTENSION) => {
                 b.share(share_ui::Cmd::Import(path), &self.proxy);
             }
+            WindowEvent::DroppedFile(path) if path.extension().is_some_and(|e| e == bot_file::EXTENSION) => {
+                b.shell.bot_form.open(path);
+                b.window.request_redraw();
+            }
             WindowEvent::RedrawRequested => {
                 b.draw();
                 for cmd in std::mem::take(&mut b.shell.cmds) {
@@ -479,6 +484,20 @@ impl ApplicationHandler<AppEvent> for App {
         }
         b.pump();
     }
+}
+
+/// Gets the key for the sign-ins of all bots and has everything encrypted from here on.
+#[cfg(target_os = "macos")]
+fn unlock(main: &Path, home: &Path) -> Result<usize, String> {
+    let key = crate::keychain::sign_ins_key().map_err(|e| {
+        format!(
+            "Your sign-ins are locked, because macOS did not hand over their key ({e}). Quit 9Flow, open it again and choose \
+             Always Allow when macOS asks."
+        )
+    })?;
+    let mut folders = vec![main.to_owned()];
+    folders.extend(Some(home.join("bots")).filter(|bots| bots.is_dir()));
+    crate::vault::start(key, &folders).map_err(|e| format!("Your sign-ins could not be opened. {e}."))
 }
 
 impl Browser {
@@ -522,10 +541,29 @@ impl Browser {
         let home = Path::new("");
         let mut problems: Vec<String> = notice.into_iter().collect();
         let mut take = |problem: String| problems.push(problem);
-        let profile = profile::open(home).unwrap_or_else(|e| {
+        let mut failed = false;
+        let mut profile = profile::open(home).unwrap_or_else(|e| {
             take(format!("Sign-ins are not kept: {e}"));
+            failed = true;
             None
         });
+        #[cfg(target_os = "macos")]
+        if let Some(open) = &profile {
+            match unlock(&open.dir, home) {
+                Ok(0) => {}
+                Ok(n) => take(format!(
+                    "{n} files with sign-ins came from another computer or an older key and cannot be read. Sign in again."
+                )),
+                Err(e) => {
+                    take(e);
+                    failed = true;
+                }
+            }
+        }
+        // Without the key, Servo would begin with nothing and write that over the sign-ins when it ends.
+        if failed {
+            profile = None;
+        }
         // The other window has both: each schedule must start one run, not two.
         let schedules = match &profile {
             Some(_) => schedule::load(home).unwrap_or_else(|e| {
@@ -533,7 +571,8 @@ impl Browser {
                 Default::default()
             }),
             None => {
-                take("Another 9Flow window is open. Sign-ins and schedules work only there.".into());
+                let other = "Another 9Flow window is open. Sign-ins and schedules work only there.";
+                take(if failed { "No flow runs by itself until then.".into() } else { other.into() });
                 Default::default()
             }
         };
@@ -602,7 +641,7 @@ impl Browser {
         let shots = std::env::var("NINEFLOW_SHOTS").ok().map(|dir| Shots { dir, count: 0, next: Instant::now() });
         let pace = Rc::new(Pace::default());
         pace.gap.set(Duration::from_secs(shell.settings.page_gap().into()));
-        Self {
+        let mut browser = Self {
             tabs: vec![],
             egui,
             servo,
@@ -629,7 +668,12 @@ impl Browser {
             modifiers: Modifiers::empty(),
             shots,
             profile,
+        };
+        // Otherwise nobody would know why no flow runs.
+        if failed && hidden {
+            browser.show(false);
         }
+        browser
     }
 
     fn tab(&mut self, id: u64) -> Option<&mut Tab> {
@@ -671,7 +715,7 @@ impl Browser {
 
     fn seat(&self, bot: &str) -> Result<Seat, String> {
         if bot != bots::MAIN && self.profile.is_none() {
-            return Err("Another 9Flow has your bots open. Use that one.".into());
+            return Err("Your bots are not open in this 9Flow. The note at the top says why.".into());
         }
         self.shell.bots.as_ref().map_err(Clone::clone)?.get(bot).ok_or("This bot is gone.")?;
         bots::seat(Path::new(""), bot)
@@ -1053,7 +1097,10 @@ impl Browser {
             #[cfg(target_os = "macos")]
             share_ui::Cmd::Choose => return crate::dialogs::open(proxy),
             #[cfg(target_os = "macos")]
-            share_ui::Cmd::SaveAs(name) => return crate::dialogs::save(&name, proxy),
+            share_ui::Cmd::SaveAs(name) => {
+                let then = |path| Cmd::Share(share_ui::Cmd::Export(path));
+                return crate::dialogs::save(&name, share::EXTENSION, then, proxy);
+            }
             share_ui::Cmd::Set { flow, input, value } => share::save_input(Path::new(""), &flow, &input, &value)
                 .map(|()| None)
                 .map_err(|e| format!("Not saved: {e}")),
@@ -1077,7 +1124,7 @@ impl Browser {
         self.window.request_redraw();
     }
 
-    fn bots(&mut self, cmd: bots_ui::Cmd) -> Result<(), String> {
+    fn bots(&mut self, cmd: bots_ui::Cmd, proxy: &EventLoopProxy<AppEvent>) -> Result<(), String> {
         let home = Path::new("");
         match cmd {
             bots_ui::Cmd::Choose(id) => self.choose_bot(&id),
@@ -1089,12 +1136,48 @@ impl Browser {
             }
             bots_ui::Cmd::Rename(id, name) => bots::rename(home, &id, &name),
             bots_ui::Cmd::Give(flow, id) => {
-                if self.tabs.iter().any(|t| t.agent.as_ref().is_some_and(|a| {
-                    a.flow_file.as_ref() == Some(&flow) && !a.state.is_over()
-                })) {
+                if self.tabs.iter().any(|t| {
+                    t.agent.as_ref().is_some_and(|a| a.flow_file.as_ref() == Some(&flow) && !a.state.is_over())
+                }) {
                     return Err("This flow is running. Stop it first.".into());
                 }
                 bots::give(home, &flow, &id)
+            }
+            #[cfg(target_os = "macos")]
+            bots_ui::Cmd::SaveAs(id, password) => {
+                let name =
+                    self.shell.bots.as_ref().map_err(Clone::clone)?.get(&id).ok_or("This bot is gone.")?.name.clone();
+                let then = move |path| Cmd::Bots(bots_ui::Cmd::Export(id.clone(), password.clone(), path));
+                crate::dialogs::save(&name, bot_file::EXTENSION, then, proxy);
+                Ok(())
+            }
+            bots_ui::Cmd::Export(id, password, path) => {
+                let written = self.bot_to_file(&id).and_then(|bot| bot_file::write(&bot, &password));
+                let written = written.and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
+                let said = written.map(|()| format!("Saved {}", path.display())).map_err(|e| format!("Not saved: {e}"));
+                self.shell.bot_form.note = Some(said);
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            bots_ui::Cmd::ChooseFile => {
+                crate::dialogs::open_bot(proxy);
+                Ok(())
+            }
+            bots_ui::Cmd::Picked(path) => {
+                self.shell.bot_form.open(path);
+                Ok(())
+            }
+            bots_ui::Cmd::Open(path, password) => {
+                self.shell.bot_form.opened(bot_file::read(&path, &password));
+                Ok(())
+            }
+            bots_ui::Cmd::Take => {
+                let Some(bot) = self.shell.bot_form.take() else { return Ok(()) };
+                let names =
+                    self.shell.flows.iter().filter_map(|(_, f)| f.as_ref().ok()).map(|f| f.name.clone()).collect();
+                let id = bot_file::add(&bot, home, names)?;
+                self.reload();
+                self.choose_bot(&id)
             }
             bots_ui::Cmd::Remove(id) => {
                 let seat = self.seat(&id)?;
@@ -1106,9 +1189,23 @@ impl Browser {
                 }
                 let Some(folder) = seat.folder else { return Ok(()) };
                 self.servo.close_profile(&folder);
-                std::fs::remove_dir_all(&folder).map_err(|e| format!("Its sign-ins are still in {}: {e}", folder.display()))
+                std::fs::remove_dir_all(&folder)
+                    .map_err(|e| format!("Its sign-ins are still in {}: {e}", folder.display()))
             }
         }
+    }
+
+    fn bot_to_file(&self, id: &str) -> Result<bot_file::Bot, String> {
+        let bots = self.shell.bots.as_ref().map_err(Clone::clone)?;
+        let name = bots.get(id).ok_or("This bot is gone.")?.name.clone();
+        let mut flows = vec![];
+        for (path, flow) in self.shell.flows.iter().filter(|(path, _)| bots.of(path).id == id) {
+            // A backup without one of the flows would only be noticed when it is needed.
+            let flow = flow.as_ref().map_err(|e| format!("{}: {e}", path.display()))?;
+            let file = std::path::absolute(path).map_err(|e| e.to_string())?;
+            flows.push((flow.clone(), self.shell.schedules.get(&file).cloned()));
+        }
+        Ok(bot_file::Bot { name, flows })
     }
 
     /// Goes to a tab of this bot, so that the panel, the chat and new tabs all mean the same one.
@@ -1164,8 +1261,10 @@ impl Browser {
             };
             let error = if let State::Failed(e) = &agent.state { Some(e) } else { None };
             let report = if let State::Done(Some(path)) = &agent.state { std::path::absolute(path).ok() } else { None };
-            Some(json!({"tab": t.id, "bot": t.bot, "flow": agent.flow_name, "agent": agent.name, "state": state, "needs": needs,
-                "error": error, "report": report, "cost": agent.cost, "log": agent.log}))
+            Some(
+                json!({"tab": t.id, "bot": t.bot, "flow": agent.flow_name, "agent": agent.name, "state": state, "needs": needs,
+                "error": error, "report": report, "cost": agent.cost, "log": agent.log}),
+            )
         };
         match tabs {
             None => self.tabs.iter().filter_map(state).collect(),
@@ -1628,7 +1727,7 @@ impl Browser {
                 self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
             }
             Cmd::Bots(cmd) => {
-                self.shell.notice = self.bots(cmd).err();
+                self.shell.notice = self.bots(cmd, proxy).err();
                 self.reload();
             }
             Cmd::Say(text) => self.teach(&text, runtime, proxy),

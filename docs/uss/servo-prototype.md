@@ -280,8 +280,21 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
     still had its sign-in. By clicks: making, naming and removing a bot, and giving it a flow.
   - Memory: the same five pages 515 MB, Chrome 651 MB. A further bot takes about 11 MB more than a further tab.
   - Not tested: signing in to real accounts with two bots, and Windows.
-  - Not built, open with the owner: moving bots between computers. A Google sign-in for that was advised against.
 - 2026-12-25: Nineteenth review. The person's yes for a bot counts for every way to it: an agent without it does not see the
   tabs and runs of that bot, and cannot read, use or close such a tab. A flow given to another bot during the question does not
   run. A new bot never gets the id of a removed one. Tested with two agents, one of them allowed. As before, agents are told
   apart only by the name they give.
+- 2026-12-25: The code is in `main`, as the owner decided. Before that, the history was searched for keys, sign-ins and personal
+  paths: none.
+- 2026-12-25: Sign-ins are encrypted on a Mac, and a bot can be saved to a file, both as the owner decided. A Google sign-in to
+  sync bots was advised against and is not built.
+  - `src/vault.rs`: JSON files with AES-256-GCM through a small change in `vendor/servo-base`, databases with SQLCipher. The key
+    is in the Keychain. Plain files from before are encrypted at the first start.
+  - `src/bot_file.rs`: AES-256-GCM with a key made from the password by Argon2id. No sign-ins, approvals or places to send to.
+  - Tested: a home from before with three bots kept its sign-ins through two starts, and none of them could be found as text in
+    its folders after that; with the key refused, 9Flow says so, runs nothing by itself and leaves the files alone; files of
+    another key are set aside. By clicks: a wrong password, then the right one, looking at the bot and adding it; its schedule
+    arrived paused.
+  - Not tested by clicks: macOS's own windows for choosing files, and the Keychain question after an update.
+  - Known: 9Flow has no signature of a registered developer yet, so macOS asks for the Keychain again after each new build.
+  - Memory: the same five pages 531 MB, Chrome 541 MB in this run, in which BBC News had not finished loading in Chrome.

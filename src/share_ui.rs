@@ -128,7 +128,7 @@ pub fn take(ui: &mut Ui, desk: &mut Desk, cmds: &mut Vec<Cmd>) {
     }
 }
 
-fn describe(ui: &mut Ui, s: &Summary) {
+pub fn describe(ui: &mut Ui, s: &Summary) {
     ui.label(format!("Opens: {}", s.sites.join(", ")));
     if s.inside {
         ui.colored_label(WARN, "This is an address on your own computer or network.");
@@ -155,7 +155,7 @@ fn describe(ui: &mut Ui, s: &Summary) {
     });
 }
 
-fn note(ui: &mut Ui, note: Option<&Result<String, String>>) {
+pub fn note(ui: &mut Ui, note: Option<&Result<String, String>>) {
     match note {
         Some(Ok(text)) => drop(ui.colored_label(GOOD, text)),
         Some(Err(e)) => drop(ui.colored_label(WARN, e)),
@@ -163,6 +163,6 @@ fn note(ui: &mut Ui, note: Option<&Result<String, String>>) {
     }
 }
 
-fn small(ui: &mut Ui, text: &str) {
+pub fn small(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(12.).color(MUTED));
 }

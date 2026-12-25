@@ -120,7 +120,9 @@ pub fn add(home: &Path) -> Result<String, String> {
     change(home, |bots| {
         // Never the id of a bot that is gone: its folder may be left, and an agent may still have the person's yes for it.
         let now = chrono::Utc::now().timestamp_millis();
-        let id = (now..).map(|n| format!("bot{n}")).find(|id| bots.get(id).is_none() && !home.join("bots").join(id).exists());
+        let id = (now..)
+            .map(|n| format!("bot{n}"))
+            .find(|id| bots.get(id).is_none() && !home.join("bots").join(id).exists());
         let id = id.expect("there is always a free number");
         let name = (2..).map(|n| format!("Bot {n}")).find(|name| bots.named(name).is_none());
         bots.all.push(Bot { id: id.clone(), name: name.expect("there is always a free number"), flows: vec![] });

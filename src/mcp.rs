@@ -200,10 +200,9 @@ impl Server {
     fn earlier(&self, flow: Option<Flow>) -> Result<Vec<Value>, String> {
         let file = flow.and_then(|f| f.path).and_then(|p| std::path::absolute(p).ok());
         let (bots, runs) = (bots::load(Path::new(""))?, history::load(Path::new("")));
-        let mine = |r: &&history::Run| {
-            file.as_ref().is_none_or(|f| r.flow == *f) && self.may_use(&bots.of(&r.flow).id)
-        };
-        let mut all: Vec<_> = runs.iter().rev().filter(mine).take(5).filter_map(|r| serde_json::to_value(r).ok()).collect();
+        let mine = |r: &&history::Run| file.as_ref().is_none_or(|f| r.flow == *f) && self.may_use(&bots.of(&r.flow).id);
+        let mut all: Vec<_> =
+            runs.iter().rev().filter(mine).take(5).filter_map(|r| serde_json::to_value(r).ok()).collect();
         all.iter_mut().for_each(mark);
         Ok(all)
     }
