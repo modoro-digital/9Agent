@@ -1795,7 +1795,9 @@ impl Browser {
         }
         self.lesson_bot = self.tab(id).map(|t| t.bot.clone()).unwrap_or(bots::MAIN.into());
         self.shell.teach.tab = Some(id);
-        self.shell.chat.make_room();
+        if !self.shell.settings.chat_beside {
+            self.shell.chat.make_room();
+        }
         true
     }
 

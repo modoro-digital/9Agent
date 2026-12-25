@@ -141,6 +141,9 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
     }
     bar::toolbar(ui, shell, tabs);
     bar::notes(ui, shell, tabs);
+    if !shell.covered() {
+        chat::beside(ui, shell, tabs);
+    }
     if let Some(side) = shell.side {
         let frame = Frame::new().fill(look::panel()).inner_margin(Margin { left: 16, right: 8, top: 12, bottom: 0 });
         Panel::right("side").exact_size(348.).frame(frame).show_inside(ui, |ui| panel(ui, shell, tabs, side));

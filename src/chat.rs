@@ -1,4 +1,5 @@
-//! The chat with 9Flow: a window over the page that folds into a round bubble at the left or right edge.
+//! The chat with 9Flow: a window over the page that folds into a round bubble at the left or right edge, or a bar beside the
+//! page, as the person likes.
 //!
 //! Drawn by 9Flow itself, never inside the page, so a website cannot read it, cover it or press its buttons.
 
@@ -19,6 +20,8 @@ use crate::ui::{Cmd, Shell, approval, short};
 const BUBBLE: f32 = 60.;
 const EDGE: f32 = 14.;
 const WINDOW: Vec2 = Vec2::new(390., 660.);
+/// Of the chat beside the page.
+const BESIDE_MIN: f32 = 300.;
 /// Lines of text stay readable in the full-size chat.
 const COLUMN: f32 = 760.;
 
@@ -62,10 +65,50 @@ impl Chat {
     }
 }
 
-pub fn draw(ui: &Ui, shell: &mut Shell, tabs: &[Tab], area: Rect) {
+fn working<'a>(shell: &Shell, tabs: &'a [Tab]) -> Option<&'a Tab> {
+    shell.teach.tab.and_then(|id| tabs.iter().find(|t| t.id == id))
+}
+
+/// The chat as a bar at the right, where the panels are too. A panel stands in front of it until it is closed. Must be
+/// drawn before what is left for the page is measured.
+pub fn beside(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     shell.chat.covers.clear();
-    let working = shell.teach.tab.and_then(|id| tabs.iter().find(|t| t.id == id));
-    if shell.chat.open {
+    if !shell.settings.chat_beside || !shell.chat.open || shell.chat.full {
+        return;
+    }
+    if shell.chat.focus {
+        shell.side = None;
+    }
+    if shell.side.is_some() {
+        return;
+    }
+    let working = working(shell, tabs);
+    let most = (ui.available_width() * 0.6).max(BESIDE_MIN);
+    let width = shell.settings.chat_width.map_or(WINDOW.x, |w| w as f32);
+    let frame = Frame::new().fill(look::panel()).inner_margin(12);
+    let bar =
+        Panel::right("chat beside").frame(frame).resizable(true).default_size(width).size_range(BESIDE_MIN..=most);
+    let rect = bar.show_inside(ui, |ui| body(ui, shell, working)).response.rect;
+    // Its edge can be taken hold of from a little to the left, which must not press anything on the page.
+    let grip = ui.style().interaction.resize_grab_radius_side;
+    let edge = Rect::from_min_max(rect.left_top() - Vec2::new(grip, 0.), rect.left_bottom());
+    shell.chat.covers.push(edge);
+    let now = rect.width().round() as u32;
+    if now != width.round() as u32 && !ui.input(|i| i.pointer.any_down()) {
+        let mut settings = shell.settings.clone();
+        settings.chat_width = Some(now);
+        shell.cmds.push(Cmd::SaveSettingsOfApp(settings));
+    }
+}
+
+/// The chat over the page.
+pub fn draw(ui: &Ui, shell: &mut Shell, tabs: &[Tab], area: Rect) {
+    let working = working(shell, tabs);
+    let beside = shell.settings.chat_beside && !shell.chat.full;
+    if beside && shell.chat.open && shell.side.is_none() {
+        return;
+    }
+    if shell.chat.open && !beside {
         window(ui, shell, working, area);
         if shell.chat.full {
             return;
@@ -97,9 +140,11 @@ fn bubble_at(chat: &Chat, area: Rect) -> Rect {
 
 fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     let ctx = ui.ctx();
+    // Open, but a panel stands in front of it.
+    let behind = shell.settings.chat_beside && shell.chat.open;
     let chat = &mut shell.chat;
     // Steps aside when it would cover the spot the agent works on.
-    if let (Some(tab), None, false) = (working, chat.held, chat.open) {
+    if let (Some(tab), None, false) = (working, chat.held, chat.open && !behind) {
         let size = tab.screen.size();
         let scale = Vec2::new(area.width() / size.width.max(1) as f32, area.height() / size.height.max(1) as f32);
         let cursor = area.min + Vec2::new(tab.cursor.x * scale.x, tab.cursor.y * scale.y);
@@ -148,10 +193,10 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
         chat.down = (rect.top() - area.top() - EDGE) / (area.height() - BUBBLE - 2. * EDGE).max(1.);
     }
     if response.clicked() {
-        chat.open = !chat.open;
+        chat.open = behind || !chat.open;
         chat.focus = chat.open;
     }
-    if chat.open || chat.held.is_some() {
+    if chat.open && !behind || chat.held.is_some() {
         return;
     }
     let Some(tab) = working else { return };
@@ -176,7 +221,7 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     });
     chat.covers.push(says.response.rect);
     if says.inner.clicked() {
-        chat.open = true;
+        (chat.open, chat.focus) = (true, true);
     }
 }
 
@@ -204,13 +249,17 @@ fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
         let column = whole.width().min(COLUMN);
         let inner = Rect::from_center_size(whole.center(), Vec2::new(column, whole.height())).shrink(12.);
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            Panel::top("chat head").frame(Frame::new()).show_inside(ui, |ui| head(ui, shell));
-            let foot = Frame::new().inner_margin(Margin { top: 8, ..Margin::ZERO });
-            Panel::bottom("chat foot").frame(foot).show_inside(ui, |ui| composer(ui, shell, working));
-            ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| log(ui, shell, working));
+            body(ui, shell, working);
         });
     });
     shell.chat.covers.push(rect);
+}
+
+fn body(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
+    Panel::top("chat head").frame(Frame::new()).show_inside(ui, |ui| head(ui, shell));
+    let foot = Frame::new().inner_margin(Margin { top: 8, ..Margin::ZERO });
+    Panel::bottom("chat foot").frame(foot).show_inside(ui, |ui| composer(ui, shell, working));
+    ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| log(ui, shell, working));
 }
 
 fn head(ui: &mut Ui, shell: &mut Shell) {
@@ -220,6 +269,17 @@ fn head(ui: &mut Ui, shell: &mut Shell) {
             if icon_button(ui, Icon::Close, 26., false, "Fold into a bubble").clicked() {
                 shell.chat.open = false;
                 shell.chat.full = false;
+            }
+            let beside = shell.settings.chat_beside;
+            let (name, about) = match beside {
+                true => ("Float", "Let the chat float over the page, and fold into a bubble"),
+                false => ("Beside the page", "Page at the left, chat at the right. Drag the line between them."),
+            };
+            if !shell.chat.full && ui.button(name).on_hover_text(about).clicked() {
+                let mut settings = shell.settings.clone();
+                settings.chat_beside = !beside;
+                shell.cmds.push(Cmd::SaveSettingsOfApp(settings));
+                shell.chat.focus = true;
             }
             if ui.button(if shell.chat.full { "Smaller" } else { "Full size" }).clicked() {
                 shell.chat.full = !shell.chat.full;

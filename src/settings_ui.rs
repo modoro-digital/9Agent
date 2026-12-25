@@ -533,6 +533,9 @@ fn choose(ui: &mut Ui, accounts: &mut Accounts, provider: Provider, chosen: &mut
 
 fn general(ui: &mut Ui, shell: &mut Shell, chosen: &mut Settings) {
     ui.label(look::title("General", 18.));
+    let about = "Page at the left, chat at the right, with a line between them to drag. Otherwise the chat is a bubble over the \
+                 page.";
+    switch(ui, &mut chosen.chat_beside, "Chat beside the page", about);
     #[cfg(target_os = "macos")]
     {
         let mut on = shell.at_login;
