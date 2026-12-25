@@ -2,11 +2,11 @@
 # {} stands for a name, a number and the like. {0}, {1} put them in another order. A space at the start or end belongs to it.
 
 # In the window
+"Own window" = "Cửa sổ riêng"
+"A window beside the browser, also for another screen. Close it, and the chat floats again." = "Cửa sổ nằm cạnh trình duyệt, để được cả ở màn hình khác. Đóng cửa sổ thì chat lại thả nổi."
 "Chat" = "Chat"
 "Right side" = "Bên phải"
 "A window over the page, which folds into a bubble" = "Cửa sổ nổi trên trang, thu lại được thành bong bóng"
-"The chat in the place of the page, with a picture of the page while I work" = "Chat thay chỗ trang, có hình trang khi tôi làm việc"
-"Show the page" = "Xem trang"
 "Does every step of this flow by itself, buying and sending included" = "Tự làm mọi bước của Flow này, kể cả mua và gửi"
 " min" = " phút"
 " minutes" = " phút"
@@ -119,7 +119,6 @@
 "Forward" = "Tiến tới"
 "Fri" = "T6"
 "From then on, every run sends its report there without asking" = "Từ đó, mỗi lần chạy sẽ gửi báo cáo tới đây mà không hỏi"
-"Full size" = "Toàn khung"
 "GPT works here through Codex, a free program of OpenAI. Install it, then look again." = "GPT chạy ở đây qua Codex, một chương trình miễn phí của OpenAI. Hãy cài đặt rồi kiểm tra lại."
 "General" = "Chung"
 "Get Ollama" = "Tải Ollama"
@@ -578,3 +577,5 @@
 "The page could not run the request." = "Trang không thực hiện được yêu cầu."
 "The report is empty" = "Báo cáo trống"
 "The page did not open. {}" = "Không mở được trang. {}"
+
+"The chat could not open a window: {}" = "Không mở được cửa sổ chat: {}"
