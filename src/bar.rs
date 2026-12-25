@@ -10,6 +10,7 @@ use url::Url;
 
 use crate::bots_ui;
 use crate::editor;
+use crate::lang::{said, t, tr};
 use crate::look::{self, AGENTS, Icon, icon_button, menu_row};
 use crate::tab::{State, Tab};
 use crate::ui::{Cmd, Shell, Side, approval};
@@ -57,7 +58,7 @@ pub fn tabs(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
         let at = pos2(left + tabs.len() as f32 * width + 8., strip.bottom() - TAB + 3.);
         let rect = Rect::from_min_size(at, vec2(28., 28.));
         shell.grip.taken.push(rect);
-        if icon_button(&mut look::at(ui, rect), Icon::Plus, 28., false, "New tab").clicked() {
+        if icon_button(&mut look::at(ui, rect), Icon::Plus, 28., false, tr!("New tab")).clicked() {
             shell.cmds.push(Cmd::NewTab);
         }
     });
@@ -120,7 +121,7 @@ fn one_tab(ui: &mut Ui, shell: &Shell, tab: &Tab, ix: usize, rect: Rect, front: 
     if front || response.contains_pointer() || rect.width() > 110. {
         let close = Rect::from_center_size(pos2(right - 9., middle), vec2(20., 20.));
         right -= 24.;
-        if icon_button(&mut look::at(ui, close), Icon::Close, 20., false, "Close tab").clicked() {
+        if icon_button(&mut look::at(ui, close), Icon::Close, 20., false, tr!("Close tab")).clicked() {
             cmds.push(Cmd::Close(tab.id));
         }
     }
@@ -132,13 +133,13 @@ fn one_tab(ui: &mut Ui, shell: &Shell, tab: &Tab, ix: usize, rect: Rect, front: 
             response.id.with("agent"),
             Sense::hover(),
         )
-        .on_hover_text(format!("{} works here", agent.name));
+        .on_hover_text(tr!("{} works here", agent.name));
         right -= 20.;
     }
     let color = if front { look::ink() } else { look::muted() };
     let start = picture.right() + 9.;
     look::line_of_text(ui, pos2(start, middle), right - start - 2., &title, FontId::proportional(13.), color);
-    let bot = bots.and_then(|b| b.get(&tab.bot)).map(|b| format!("\nBot: {}", b.name)).unwrap_or_default();
+    let bot = bots.and_then(|b| b.get(&tab.bot)).map(|b| tr!("\nBot: {}", b.name)).unwrap_or_default();
     if response.on_hover_text(format!("{title}{bot}")).clicked() {
         cmds.push(Cmd::Select(tab.id));
     }
@@ -151,9 +152,9 @@ pub fn toolbar(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             for (icon, on, about, cmd) in [
-                (Icon::Back, tab.webview.can_go_back(), "Back", Cmd::Back),
-                (Icon::Forward, tab.webview.can_go_forward(), "Forward", Cmd::Forward),
-                (Icon::Reload, true, "Load again", Cmd::Reload),
+                (Icon::Back, tab.webview.can_go_back(), tr!("Back"), Cmd::Back),
+                (Icon::Forward, tab.webview.can_go_forward(), tr!("Forward"), Cmd::Forward),
+                (Icon::Reload, true, tr!("Load again"), Cmd::Reload),
             ] {
                 if ui.add_enabled_ui(on, |ui| icon_button(ui, icon, 32., false, about)).inner.clicked() {
                     shell.cmds.push(cmd);
@@ -161,29 +162,29 @@ pub fn toolbar(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
             }
             address(ui, shell, tab);
             let flows = shell.side == Some(Side::Flows);
-            if icon_button(ui, Icon::Flows, 32., flows, "Flows").clicked() {
+            if icon_button(ui, Icon::Flows, 32., flows, tr!("Flows")).clicked() {
                 shell.side = (!flows).then_some(Side::Flows);
             }
-            if icon_button(ui, Icon::AllTabs, 32., shell.grid, "See all tabs at once").clicked() {
+            if icon_button(ui, Icon::AllTabs, 32., shell.grid, tr!("See all tabs at once")).clicked() {
                 // From the history or the settings it leads to the tabs, whatever was open before.
                 shell.grid = shell.covered() || !shell.grid;
                 shell.uncover();
             }
-            let more = icon_button(ui, Icon::More, 32., false, "More");
+            let more = icon_button(ui, Icon::More, 32., false, tr!("More"));
             menu(&more, 230.).show(|ui| {
                 let go = |ui: &mut Ui, name: &str| menu_row(ui, None, name, "", false).clicked();
-                if go(ui, "New tab") {
+                if go(ui, tr!("New tab")) {
                     shell.cmds.push(Cmd::NewTab);
                 }
-                if go(ui, "Build a flow by hand") {
+                if go(ui, tr!("Build a flow by hand")) {
                     shell.cmds.push(Cmd::Edit(editor::Cmd::Open(None)));
                 }
-                if go(ui, "History") {
+                if go(ui, tr!("History")) {
                     shell.uncover();
                     shell.history = Some(Default::default());
                 }
                 ui.separator();
-                if go(ui, "Settings") {
+                if go(ui, tr!("Settings")) {
                     shell.uncover();
                     shell.preferences = Some(Default::default());
                     shell.side = None;
@@ -252,7 +253,7 @@ fn address(ui: &mut Ui, shell: &mut Shell, tab: &Tab) {
     };
     let edit = TextEdit::singleline(&mut shell.location)
         .id_salt("address")
-        .hint_text("Search or enter an address")
+        .hint_text(tr!("Search or enter an address"))
         .frame(Frame::NONE)
         .vertical_align(egui::Align::Center)
         .layouter(&mut paint);
@@ -285,7 +286,7 @@ fn avatar(ui: &mut Ui, shell: &mut Shell) {
         return;
     };
     let name = bots.get(&shell.bot).map(|b| b.name.clone()).unwrap_or_default();
-    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Bot: {name}")));
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr!("Bot: {}", name)));
     if button.hovered() {
         ui.painter().circle_filled(rect.center(), 16., look::raised());
     }
@@ -295,9 +296,9 @@ fn avatar(ui: &mut Ui, shell: &mut Shell) {
         for bot in &bots.all {
             let count = shell.flows.iter().filter(|(path, _)| bots.of(path).id == bot.id).count();
             let about = match count {
-                0 => "No flows yet".to_owned(),
-                1 => "1 flow".to_owned(),
-                n => format!("{n} flows"),
+                0 => tr!("No flows yet").to_owned(),
+                1 => tr!("1 flow").to_owned(),
+                n => tr!("{} flows", n),
             };
             let on = bot.id == shell.bot;
             if menu_row(ui, Some(bots_ui::color(bots, &bot.id)), &bot.name, &about, on).clicked() && !on {
@@ -306,21 +307,21 @@ fn avatar(ui: &mut Ui, shell: &mut Shell) {
             }
         }
         ui.separator();
-        let about = "It has sign-ins of its own, for another account or another job";
-        if menu_row(ui, None, "New bot", "", false).on_hover_text(about).clicked() {
+        let about = tr!("It has sign-ins of its own, for another account or another job");
+        if menu_row(ui, None, tr!("New bot"), "", false).on_hover_text(about).clicked() {
             asked.push(bots_ui::Cmd::Add);
             shell.side = Some(Side::Bot);
         }
         #[cfg(target_os = "macos")]
-        if menu_row(ui, None, "Add a bot from a file", "", false).clicked() {
+        if menu_row(ui, None, tr!("Add a bot from a file"), "", false).clicked() {
             asked.push(bots_ui::Cmd::ChooseFile);
         }
-        if menu_row(ui, None, &format!("Manage {name}"), "", false).clicked() {
+        if menu_row(ui, None, &tr!("Manage {}", name), "", false).clicked() {
             shell.side = Some(Side::Bot);
         }
     });
     shell.cmds.extend(asked.into_iter().map(Cmd::Bots));
-    button.on_hover_text(format!("Bot: {name}"));
+    button.on_hover_text(tr!("Bot: {}", name));
 }
 
 /// Under the toolbar, whether or not a panel is open: what went wrong, and what only the person can answer.
@@ -329,14 +330,16 @@ pub fn notes(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     shell.questions.retain(|q| !q.reply.is_closed());
     let mut cmds = vec![];
     if let Some(notice) = &shell.notice
-        && note(ui, "notice", look::bad(), notice, |ui| icon_button(ui, Icon::Close, 22., false, "Hide").clicked())
+        && note(ui, "notice", look::bad(), &said(notice), |ui| {
+            icon_button(ui, Icon::Close, 22., false, tr!("Hide")).clicked()
+        })
     {
         shell.notice = None;
     }
     for (ix, question) in shell.questions.iter().enumerate() {
-        note(ui, ("question", ix), look::warn(), &question.text, |ui| {
-            for (n, option) in question.options.iter().enumerate() {
-                let button = if n == 0 { look::primary(*option) } else { egui::Button::new(*option) };
+        note(ui, ("question", ix), look::warn(), &said(&question.text), |ui| {
+            for (n, option) in question.options.iter().map(|o| t(o)).enumerate() {
+                let button = if n == 0 { look::primary(option) } else { egui::Button::new(option) };
                 if ui.add(button).clicked() {
                     cmds.push(Cmd::Reply(ix, n));
                 }
@@ -346,14 +349,14 @@ pub fn notes(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     for tab in tabs.iter().filter(|t| shell.teach.tab != Some(t.id)) {
         let Some(agent) = &tab.agent else { continue };
         let (State::NeedsPerson(what) | State::Approval(what)) = &agent.state else { continue };
-        note(ui, ("waits", tab.id), look::warn(), &format!("{}: {what}", agent.name), |ui| {
-            if (tab.id != shell.active || shell.editing_flow) && ui.button("Show the tab").clicked() {
+        note(ui, ("waits", tab.id), look::warn(), &format!("{}: {}", agent.name, said(what)), |ui| {
+            if (tab.id != shell.active || shell.editing_flow) && ui.button(tr!("Show the tab")).clicked() {
                 cmds.push(Cmd::Select(tab.id));
             }
             match &agent.state {
                 State::Approval(_) => approval(ui, tab, &mut cmds),
                 _ => {
-                    if ui.add(look::primary("Continue")).clicked() {
+                    if ui.add(look::primary(tr!("Continue"))).clicked() {
                         cmds.push(Cmd::Answer(tab.id, true));
                     }
                 }

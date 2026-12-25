@@ -38,13 +38,28 @@ pub struct Settings {
     /// After how many days a run is forgotten, with its pictures. 0 for never, `None` for the usual time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_runs: Option<u32>,
-    /// The chat is a bar at the right that takes its room from the page, and not a bubble over it.
-    pub chat_beside: bool,
-    /// Of that bar, in points. `None` for the usual width.
+    /// The code of the language of the window, or "computer" for that of the computer. `None` for English.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    pub chat: ChatMode,
+    /// Of the chat at the right side, in points. `None` for the usual width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_width: Option<u32>,
     /// The chosen model of each provider, where the person chose one.
     pub models: BTreeMap<Provider, String>,
+}
+
+/// Where the chat is when it is open.
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatMode {
+    /// A window over the page.
+    #[default]
+    Float,
+    /// A bar that takes its room from the page.
+    Right,
+    /// In the place of the page.
+    Full,
 }
 
 impl Settings {

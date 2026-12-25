@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::chat_api;
+use crate::lang::tr;
 
 /// The names are those in `settings.toml`.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -49,13 +50,13 @@ impl Provider {
 
     pub fn about(self) -> &'static str {
         match self {
-            Self::Codex => "Your ChatGPT plan, by OpenAI. No API key needed.",
-            Self::Claude => "By Anthropic, with your API key.",
-            Self::Gemini => "By Google, with your API key.",
-            Self::Grok => "By xAI, with your API key.",
-            Self::DeepSeek => "By DeepSeek, with your API key.",
-            Self::OpenRouter => "Hundreds of models of many companies, with one API key.",
-            Self::Ollama => "Models on this computer. Free, and pages stay here.",
+            Self::Codex => tr!("Your ChatGPT plan, by OpenAI. No API key needed."),
+            Self::Claude => tr!("By Anthropic, with your API key."),
+            Self::Gemini => tr!("By Google, with your API key."),
+            Self::Grok => tr!("By xAI, with your API key."),
+            Self::DeepSeek => tr!("By DeepSeek, with your API key."),
+            Self::OpenRouter => tr!("Hundreds of models of many companies, with one API key."),
+            Self::Ollama => tr!("Models on this computer. Free, and pages stay here."),
         }
     }
 
@@ -130,7 +131,7 @@ pub async fn models(provider: Provider, key: &str) -> Result<Vec<Model>, String>
     // Ollama's own list says which models can use tools.
     let url = match provider {
         Provider::Ollama => format!("{}/api/tags", base.trim_end_matches("/v1")),
-        _ => format!("{base}/models"),
+        _ => format!("{}/models", base),
     };
     let found = read(provider, &chat_api::get(provider, &url, key).await?);
     match found.is_empty() {

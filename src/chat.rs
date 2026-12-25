@@ -1,5 +1,5 @@
-//! The chat with 9Flow: a window over the page that folds into a round bubble at the left or right edge, or a bar beside the
-//! page, as the person likes.
+//! The chat with 9Flow, as the person likes: a window over the page, a bar at its right side, or in its place. Closed it is a
+//! round bubble at the left or right edge.
 //!
 //! Drawn by 9Flow itself, never inside the page, so a website cannot read it, cover it or press its buttons.
 
@@ -12,10 +12,12 @@ use egui::{
 
 use crate::editor;
 use crate::flow::{Flow, Kind};
+use crate::lang::{said, tr};
 use crate::look::{self, Icon, icon_button};
+use crate::settings::ChatMode;
 use crate::tab::{State, Tab};
 use crate::teach::{Line, Status, Taught, Teach};
-use crate::ui::{Cmd, Shell, approval, short};
+use crate::ui::{Cmd, Shell, approval, page, short};
 
 const BUBBLE: f32 = 60.;
 const EDGE: f32 = 14.;
@@ -27,7 +29,6 @@ const COLUMN: f32 = 760.;
 
 pub struct Chat {
     pub open: bool,
-    full: bool,
     left: bool,
     /// How far down the bubble sits, from 0 to 1.
     down: f32,
@@ -41,8 +42,8 @@ pub struct Chat {
 
 impl Default for Chat {
     fn default() -> Self {
-        let (open, full, left) = (false, false, false);
-        Self { open, full, left, down: 1., held: None, text: String::new(), focus: false, covers: vec![] }
+        let (open, left) = (false, false);
+        Self { open, left, down: 1., held: None, text: String::new(), focus: false, covers: vec![] }
     }
 }
 
@@ -56,13 +57,6 @@ impl Chat {
     pub fn teach(&mut self) {
         (self.open, self.focus) = (true, true);
     }
-
-    /// Folds away while the agent works, so the page can be seen.
-    pub fn make_room(&mut self) {
-        if !self.full {
-            self.open = false;
-        }
-    }
 }
 
 fn working<'a>(shell: &Shell, tabs: &'a [Tab]) -> Option<&'a Tab> {
@@ -73,7 +67,7 @@ fn working<'a>(shell: &Shell, tabs: &'a [Tab]) -> Option<&'a Tab> {
 /// drawn before what is left for the page is measured.
 pub fn beside(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     shell.chat.covers.clear();
-    if !shell.settings.chat_beside || !shell.chat.open || shell.chat.full {
+    if shell.settings.chat != ChatMode::Right || !shell.chat.open {
         return;
     }
     if shell.chat.focus {
@@ -104,15 +98,11 @@ pub fn beside(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
 /// The chat over the page.
 pub fn draw(ui: &Ui, shell: &mut Shell, tabs: &[Tab], area: Rect) {
     let working = working(shell, tabs);
-    let beside = shell.settings.chat_beside && !shell.chat.full;
-    if beside && shell.chat.open && shell.side.is_none() {
-        return;
-    }
-    if shell.chat.open && !beside {
-        window(ui, shell, working, area);
-        if shell.chat.full {
-            return;
-        }
+    match shell.settings.chat {
+        ChatMode::Right if shell.chat.open && shell.side.is_none() => return,
+        ChatMode::Float if shell.chat.open => window(ui, shell, working, area, false),
+        ChatMode::Full if shell.chat.open => return window(ui, shell, working, area, true),
+        _ => {}
     }
     bubble(ui, shell, working, area);
 }
@@ -141,7 +131,7 @@ fn bubble_at(chat: &Chat, area: Rect) -> Rect {
 fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     let ctx = ui.ctx();
     // Open, but a panel stands in front of it.
-    let behind = shell.settings.chat_beside && shell.chat.open;
+    let behind = shell.settings.chat == ChatMode::Right && shell.chat.open;
     let chat = &mut shell.chat;
     // Steps aside when it would cover the spot the agent works on.
     if let (Some(tab), None, false) = (working, chat.held, chat.open && !behind) {
@@ -180,7 +170,7 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
             if waits {
                 p.circle(rect.right_top() + Vec2::new(-9., 9.), 8., look::warn(), Stroke::new(3.0_f32, Color32::WHITE));
             }
-            response.on_hover_text("Chat with 9Flow. Drag to move.")
+            response.on_hover_text(tr!("Chat with 9Flow. Drag to move."))
         })
         .inner;
     chat.covers.push(rect);
@@ -201,10 +191,10 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     }
     let Some(tab) = working else { return };
     let text = match tab.agent.as_ref().map(|a| &a.state) {
-        Some(State::NeedsPerson(what) | State::Approval(what)) => short(what, 70),
+        Some(State::NeedsPerson(what) | State::Approval(what)) => short(&said(what), 70),
         _ => match shell.teach.steps.iter().position(|s| s.status == Status::Now) {
-            Some(ix) => format!("Step {}: {}", ix + 1, short(&shell.teach.steps[ix].step.name, 50)),
-            None => "Working on it".into(),
+            Some(ix) => tr!("Step {}: {}", ix + 1, short(&shell.teach.steps[ix].step.name, 50)),
+            None => tr!("Working on it").into(),
         },
     };
     let (pivot, at) = if chat.left {
@@ -225,9 +215,9 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     }
 }
 
-fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
+fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect, full: bool) {
     let chat = &shell.chat;
-    let rect = if chat.full {
+    let rect = if full {
         area
     } else {
         let size = WINDOW.min(area.size() - Vec2::splat(2. * EDGE)).max(Vec2::splat(200.));
@@ -237,7 +227,6 @@ fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
         let y = (bubble.bottom() - size.y).clamp(area.top() + EDGE, lowest);
         Rect::from_min_size(Pos2::new(x, y), size)
     };
-    let full = chat.full;
     let radius = CornerRadius::same(if full { 0 } else { 18 });
     let layer = Area::new(ui.id().with("chat")).order(Order::Foreground).fixed_pos(rect.min).constrain(false);
     layer.show(ui.ctx(), |ui| {
@@ -262,34 +251,50 @@ fn body(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| log(ui, shell, working));
 }
 
+/// Returns whether the person chose another one.
+pub fn modes(ui: &mut Ui, mode: &mut ChatMode) -> bool {
+    let before = *mode;
+    let mut all = [
+        (ChatMode::Float, tr!("Float"), tr!("A window over the page, which folds into a bubble")),
+        (ChatMode::Right, tr!("Right side"), tr!("Page at the left, chat at the right. Drag the line between them.")),
+        (
+            ChatMode::Full,
+            tr!("Full size"),
+            tr!("The chat in the place of the page, with a picture of the page while I work"),
+        ),
+    ];
+    // The head of the chat is laid out from the right.
+    if ui.layout().prefer_right_to_left() {
+        all.reverse();
+    }
+    ui.spacing_mut().item_spacing.x = 2.;
+    for (value, name, about) in all {
+        ui.selectable_value(mode, value, name).on_hover_text(about);
+    }
+    *mode != before
+}
+
 fn head(ui: &mut Ui, shell: &mut Shell) {
     ui.horizontal(|ui| {
-        ui.label(look::title("9Flow", 16.));
+        // A narrow bar has room for the modes only.
+        if ui.available_width() > 320. {
+            ui.label(look::title("9Flow", 16.));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icon_button(ui, Icon::Close, 26., false, "Fold into a bubble").clicked() {
+            if icon_button(ui, Icon::Close, 26., false, tr!("Fold into a bubble")).clicked() {
                 shell.chat.open = false;
-                shell.chat.full = false;
             }
-            let beside = shell.settings.chat_beside;
-            let (name, about) = match beside {
-                true => ("Float", "Let the chat float over the page, and fold into a bubble"),
-                false => ("Beside the page", "Page at the left, chat at the right. Drag the line between them."),
-            };
-            if !shell.chat.full && ui.button(name).on_hover_text(about).clicked() {
-                let mut settings = shell.settings.clone();
-                settings.chat_beside = !beside;
+            let mut settings = shell.settings.clone();
+            if modes(ui, &mut settings.chat) {
                 shell.cmds.push(Cmd::SaveSettingsOfApp(settings));
                 shell.chat.focus = true;
-            }
-            if ui.button(if shell.chat.full { "Smaller" } else { "Full size" }).clicked() {
-                shell.chat.full = !shell.chat.full;
             }
         });
     });
     let teach = &mut shell.teach;
     if !teach.steps.is_empty() {
         ui.horizontal(|ui| {
-            ui.label("Flow name");
+            ui.label(tr!("Flow name"));
             ui.add(look::entry(&mut teach.name).desired_width(f32::INFINITY));
         });
     }
@@ -298,17 +303,19 @@ fn head(ui: &mut Ui, shell: &mut Shell) {
 
 fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     ui.add_space(10.);
-    let Shell { teach, flows, cmds, chat, .. } = shell;
+    let Shell { teach, flows, cmds, chat, settings, active, .. } = shell;
     if teach.log.is_empty() {
-        said(
+        bubble_of(
             ui,
-            "Tell me what to do on this page, in your own words. I will show you each step. If one is wrong, press Fix and say what to change.",
+            tr!(
+                "Tell me what to do on this page, in your own words. I will show you each step. If one is wrong, press Fix and say what to change."
+            ),
         );
     }
     let (mut fix, mut remove) = (None, None);
     for line in &teach.log {
         match line {
-            Line::Agent(text) => said(ui, text),
+            Line::Agent(text) => bubble_of(ui, &said(text)),
             Line::You(text) => {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     ui.set_max_width(ui.available_width() * 0.9);
@@ -328,7 +335,7 @@ fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
                 }
             }
             Line::Report(path) => {
-                if ui.button("Open the report").clicked() {
+                if ui.button(tr!("Open the report")).clicked() {
                     cmds.push(Cmd::OpenReport(path.clone()));
                 }
             }
@@ -343,22 +350,40 @@ fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
         teach.remove(id);
     }
     let Some(tab) = working else { return };
+    // Only the page of the tab in front is drawn at all.
+    if settings.chat == ChatMode::Full && tab.id == *active && picture(ui, tab) {
+        cmds.push(Cmd::Select(tab.id));
+    }
     match tab.agent.as_ref().map(|a| &a.state) {
         Some(State::NeedsPerson(what)) => {
-            ui.colored_label(look::warn(), what);
-            if ui.button("Continue").clicked() {
+            ui.colored_label(look::warn(), said(what));
+            if ui.button(tr!("Continue")).clicked() {
                 cmds.push(Cmd::Answer(tab.id, true));
             }
         }
         Some(State::Approval(what)) => {
-            ui.colored_label(look::warn(), what);
+            ui.colored_label(look::warn(), said(what));
             approval(ui, tab, cmds);
         }
-        _ => drop(ui.colored_label(look::muted(), "Working on the page")),
+        _ => drop(ui.colored_label(look::muted(), tr!("Working on the page"))),
     }
 }
 
-fn said(ui: &mut Ui, text: &str) {
+/// The page the chat stands in front of, so that every action can be seen here too. Returns whether it was clicked.
+fn picture(ui: &mut Ui, tab: &Tab) -> bool {
+    let size = tab.screen.size();
+    let shape = size.height.max(1) as f32 / size.width.max(1) as f32;
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, width * shape), Sense::click());
+    ui.scope(|ui| {
+        ui.shrink_clip_rect(rect);
+        page(ui, tab, 0, rect, false);
+    });
+    ui.painter().rect_stroke(rect, 0., Stroke::new(1.0_f32, look::line()), egui::StrokeKind::Outside);
+    response.on_hover_text(tr!("Show the page")).clicked()
+}
+
+fn bubble_of(ui: &mut Ui, text: &str) {
     Frame::new().fill(look::raised()).corner_radius(14).inner_margin(10).show(ui, |ui| ui.label(text));
 }
 
@@ -376,20 +401,20 @@ fn step(ui: &mut Ui, ix: usize, taught: &Taught, fixing: bool, busy: bool) -> Op
         ui.label(RichText::new(format!("{}. {}", ix + 1, taught.step.name)).strong());
         ui.label(&taught.step.prompt);
         let how = match taught.step.decide {
-            _ if taught.step.kind == Kind::Report => "The AI writes this on every run",
-            Some(false) => "Repeated from memory, without AI",
-            _ if taught.step.choose.is_some() => "Chosen by a rule on every run, without AI if the page allows it",
-            _ => "The AI decides on every run",
+            _ if taught.step.kind == Kind::Report => tr!("The AI writes this on every run"),
+            Some(false) => tr!("Repeated from memory, without AI"),
+            _ if taught.step.choose.is_some() => tr!("Chosen by a rule on every run, without AI if the page allows it"),
+            _ => tr!("The AI decides on every run"),
         };
         ui.label(RichText::new(how).size(12.).color(look::muted()));
         if !taught.step.notes.is_empty() {
-            ui.colored_label(look::warn(), format!("Remembered: {}", taught.step.notes));
+            ui.colored_label(look::warn(), tr!("Remembered: {}", taught.step.notes));
         }
         if busy {
             return None;
         }
         ui.push_id(taught.id, |ui| {
-            ui.horizontal(|ui| match (ui.button("Fix").clicked(), ui.button("Remove").clicked()) {
+            ui.horizontal(|ui| match (ui.button(tr!("Fix")).clicked(), ui.button(tr!("Remove")).clicked()) {
                 (true, _) => Some(true),
                 (_, true) => Some(false),
                 _ => None,
@@ -408,10 +433,10 @@ fn saved_flows(ui: &mut Ui, flows: &[(PathBuf, Result<Flow, String>)], cmds: &mu
         any = true;
         ui.push_id(path, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Run").clicked() {
+                if ui.button(tr!("Run")).clicked() {
                     cmds.push(Cmd::Run(flow.clone()));
                 }
-                if !flow.steps.is_empty() && ui.button("Edit").clicked() {
+                if !flow.steps.is_empty() && ui.button(tr!("Edit")).clicked() {
                     cmds.push(Cmd::Edit(editor::Cmd::Open(Some(path.clone()))));
                 }
                 ui.label(&flow.name);
@@ -419,7 +444,7 @@ fn saved_flows(ui: &mut Ui, flows: &[(PathBuf, Result<Flow, String>)], cmds: &mu
         });
     }
     if !any {
-        ui.colored_label(look::muted(), "You have no saved flows yet.");
+        ui.colored_label(look::muted(), tr!("You have no saved flows yet."));
     }
 }
 
@@ -429,16 +454,16 @@ fn composer(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     let fixing = teach.fixing.and_then(|id| teach.index(id));
     if let Some(ix) = fixing {
         ui.horizontal(|ui| {
-            ui.colored_label(look::warn(), format!("Correcting step {}", ix + 1));
-            if ui.small_button("Cancel").clicked() {
+            ui.colored_label(look::warn(), tr!("Correcting step {}", ix + 1));
+            if ui.small_button(tr!("Cancel")).clicked() {
                 teach.fixing = None;
             }
         });
     }
     let hint = match fixing {
-        Some(_) => "What should be different?",
-        None if teach.steps.is_empty() => "What should I do on this page?",
-        None => "Add more steps, or say what is wrong",
+        Some(_) => tr!("What should be different?"),
+        None if teach.steps.is_empty() => tr!("What should I do on this page?"),
+        None => tr!("Add more steps, or say what is wrong"),
     };
     let field = ui.add(
         TextEdit::multiline(&mut chat.text)
@@ -454,7 +479,7 @@ fn composer(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     let enter = field.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
     let ready = working.is_none() && !chat.text.trim().is_empty();
     let send =
-        ui.add_enabled(ready, egui::Button::new(RichText::new("Send").color(Color32::WHITE)).fill(look::accent()));
+        ui.add_enabled(ready, egui::Button::new(RichText::new(tr!("Send")).color(Color32::WHITE)).fill(look::accent()));
     if ready && (enter || send.clicked()) {
         cmds.push(Cmd::Say(std::mem::take(&mut chat.text).trim().to_owned()));
     }
@@ -469,7 +494,7 @@ fn suggestions(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
         ui.add(button).clicked()
     };
     if let Some(tab) = working {
-        if offer("Stop") {
+        if offer(tr!("Stop")) {
             cmds.push(Cmd::Stop(tab.id));
         }
         return;
@@ -478,29 +503,31 @@ fn suggestions(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
         return;
     }
     if teach.steps.is_empty() {
-        if offer("Help me create a Flow") {
-            teach.log.push(Line::You("Help me create a Flow".into()));
-            teach.agent_says(
-                "Open the website it should start on, then tell me here what to do, one step after another.",
-            );
+        if offer(tr!("Help me create a Flow")) {
+            teach.log.push(Line::You(tr!("Help me create a Flow").into()));
+            teach.agent_says(tr!(
+                "Open the website it should start on, then tell me here what to do, one step after another."
+            ));
             chat.focus = true;
         }
-        if offer("Build it by hand") {
+        if offer(tr!("Build it by hand")) {
             cmds.push(Cmd::Edit(editor::Cmd::Open(None)));
         }
     } else {
-        if offer("Save as Flow") {
+        if offer(tr!("Save as Flow")) {
             cmds.push(Cmd::SaveLesson);
         }
-        if offer("Run it again") {
+        if offer(tr!("Run it again")) {
             cmds.push(Cmd::RepeatLesson);
         }
-        if offer("Start over") {
+        if offer(tr!("Start over")) {
             *teach = Teach::default();
             return;
         }
     }
-    for (text, answer) in [("Run a Flow", "Which one?"), ("List my Flows", "These are your saved Flows.")] {
+    for (text, answer) in
+        [(tr!("Run a Flow"), tr!("Which one?")), (tr!("List my Flows"), tr!("These are your saved Flows."))]
+    {
         if offer(text) {
             teach.log.push(Line::You(text.into()));
             teach.agent_says(answer);

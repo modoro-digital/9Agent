@@ -7,6 +7,7 @@ use egui::{Color32, RichText, Ui};
 
 use crate::bot_file::{self, PASSWORD_MIN};
 use crate::bots::{self, Bots};
+use crate::lang::tr;
 use crate::look;
 use crate::look::AGENTS;
 use crate::share;
@@ -83,11 +84,12 @@ pub fn section(ui: &mut Ui, bots: &Bots, chosen: &str, form: &mut Form, cmds: &m
     if let Some((_, name)) = form.naming.as_mut().filter(|(id, _)| *id == bot.id) {
         let mut done = false;
         ui.horizontal(|ui| {
-            let field = ui.add(look::entry(name).hint_text("Name").desired_width(160.));
+            let field = ui.add(look::entry(name).hint_text(tr!("Name")).desired_width(160.));
             if std::mem::take(&mut form.focus) {
                 field.request_focus();
             }
-            done = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || ui.button("Save").clicked();
+            done =
+                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || ui.button(tr!("Save")).clicked();
         });
         if done {
             cmds.push(Cmd::Rename(bot.id.clone(), name.clone()));
@@ -96,14 +98,14 @@ pub fn section(ui: &mut Ui, bots: &Bots, chosen: &str, form: &mut Form, cmds: &m
     } else if form.removing.as_ref() == Some(&bot.id) {
         ui.colored_label(
             look::warn(),
-            format!("Remove \"{}\"? Its sign-ins are deleted and cannot be brought back.", bot.name),
+            tr!("Remove \"{}\"? Its sign-ins are deleted and cannot be brought back.", bot.name),
         );
         ui.horizontal(|ui| {
-            if ui.button("Remove it").clicked() {
+            if ui.button(tr!("Remove it")).clicked() {
                 cmds.push(Cmd::Remove(bot.id.clone()));
                 form.removing = None;
             }
-            if ui.button("Keep it").clicked() {
+            if ui.button(tr!("Keep it")).clicked() {
                 form.removing = None;
             }
         });
@@ -112,21 +114,21 @@ pub fn section(ui: &mut Ui, bots: &Bots, chosen: &str, form: &mut Form, cmds: &m
         save(ui, form, cmds);
     } else {
         ui.horizontal(|ui| {
-            if ui.button("Rename").clicked() {
+            if ui.button(tr!("Rename")).clicked() {
                 form.name(&bot.id, &bot.name);
             }
             #[cfg(target_os = "macos")]
-            if ui.button("Save to a file").clicked() {
+            if ui.button(tr!("Save to a file")).clicked() {
                 *form = Form { saving: Some((bot.id.clone(), Default::default())), focus: true, ..Form::default() };
             }
-            if bot.id != bots::MAIN && ui.button("Remove").clicked() {
+            if bot.id != bots::MAIN && ui.button(tr!("Remove")).clicked() {
                 form.removing = Some(bot.id.clone());
             }
         });
     }
     note(ui, form.note.as_ref());
     if bots.all.len() > 1 {
-        let about = "Its tabs and flows use only its own sign-ins.";
+        let about = tr!("Its tabs and flows use only its own sign-ins.");
         ui.label(RichText::new(about).size(12.).color(look::muted()));
     }
 }
@@ -136,26 +138,28 @@ fn save(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
     let Some((id, [first, second])) = &mut form.saving else { return };
     small(
         ui,
-        "For a backup or another computer: the flows of this bot, your answers in them and their schedules. Sign-ins, \
-         approvals and places to send to stay here. Without the password nobody can open the file, not even you.",
+        tr!(
+            "For a backup or another computer: the flows of this bot, your answers in them and their schedules. Sign-ins, \
+         approvals and places to send to stay here. Without the password nobody can open the file, not even you."
+        ),
     );
-    let field = ui.add(look::entry(first).password(true).hint_text("Password"));
+    let field = ui.add(look::entry(first).password(true).hint_text(tr!("Password")));
     if std::mem::take(&mut form.focus) {
         field.request_focus();
     }
-    ui.add(look::entry(second).password(true).hint_text("The same again"));
+    ui.add(look::entry(second).password(true).hint_text(tr!("The same again")));
     let problem = if first.chars().count() < PASSWORD_MIN {
-        Some(format!("At least {PASSWORD_MIN} letters"))
+        Some(tr!("At least {} letters", PASSWORD_MIN))
     } else {
-        (first != second).then(|| "The two are not the same yet".to_owned())
+        (first != second).then(|| tr!("The two are not the same yet").to_owned())
     };
     if let Some(problem) = &problem {
         small(ui, problem);
     }
     let (go, cancel) = ui
         .horizontal(|ui| {
-            let go = ui.add_enabled(problem.is_none(), egui::Button::new("Save the file")).clicked();
-            (go, ui.button("Cancel").clicked())
+            let go = ui.add_enabled(problem.is_none(), egui::Button::new(tr!("Save the file"))).clicked();
+            (go, ui.button(tr!("Cancel")).clicked())
         })
         .inner;
     if go {
@@ -169,7 +173,7 @@ fn save(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
 /// Adding a bot from a file. Returns whether it takes the place of the rest.
 fn take(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) -> bool {
     if let Some(bot) = &form.arrived {
-        ui.label(RichText::new(format!("Add the bot \"{}\"?", bot.name)).strong());
+        ui.label(RichText::new(tr!("Add the bot \"{}\"?", bot.name)).strong());
         for (n, (flow, schedule)) in bot.flows.iter().enumerate() {
             egui::CollapsingHeader::new(&flow.name).id_salt(("arrived", n)).default_open(true).show(ui, |ui| {
                 describe(ui, &share::summary(flow));
@@ -177,16 +181,18 @@ fn take(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) -> bool {
                     ui.label(format!("{input}: {value}"));
                 }
                 if let Some(schedule) = schedule {
-                    ui.label(format!("{}, paused until you turn it on", schedule.words()));
+                    ui.label(tr!("{}, paused until you turn it on", schedule.words()));
                 }
             });
         }
         small(
             ui,
-            "Only add bots from people you trust. It asks you before steps such as buy or send. Sign in again for it.",
+            tr!(
+                "Only add bots from people you trust. It asks you before steps such as buy or send. Sign in again for it."
+            ),
         );
         let (add, cancel) =
-            ui.horizontal(|ui| (ui.button("Add this bot").clicked(), ui.button("Cancel").clicked())).inner;
+            ui.horizontal(|ui| (ui.button(tr!("Add this bot")).clicked(), ui.button(tr!("Cancel")).clicked())).inner;
         if add {
             cmds.push(Cmd::Take);
         } else if cancel {
@@ -195,13 +201,13 @@ fn take(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) -> bool {
         return true;
     }
     let Some((path, password)) = &mut form.opening else { return false };
-    ui.label(format!("Password for {}", path.file_name().unwrap_or_default().to_string_lossy()));
-    let field = ui.add(look::entry(password).password(true).hint_text("Password"));
+    ui.label(tr!("Password for {}", path.file_name().unwrap_or_default().to_string_lossy()));
+    let field = ui.add(look::entry(password).password(true).hint_text(tr!("Password")));
     if std::mem::take(&mut form.focus) {
         field.request_focus();
     }
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let (go, cancel) = ui.horizontal(|ui| (ui.button("Open").clicked(), ui.button("Cancel").clicked())).inner;
+    let (go, cancel) = ui.horizontal(|ui| (ui.button(tr!("Open")).clicked(), ui.button(tr!("Cancel")).clicked())).inner;
     if go || entered {
         cmds.push(Cmd::Open(path.clone(), std::mem::take(password)));
     }
@@ -220,7 +226,7 @@ pub fn owner(ui: &mut Ui, bots: &Bots, flow: &Path, cmds: &mut Vec<Cmd>) {
     let now = bots.of(flow);
     let mut to = now.id.clone();
     ui.horizontal(|ui| {
-        ui.label("Bot");
+        ui.label(tr!("Bot"));
         egui::ComboBox::from_id_salt((flow, "bot")).selected_text(&now.name).show_ui(ui, |ui| {
             for bot in &bots.all {
                 ui.selectable_value(&mut to, bot.id.clone(), &bot.name);

@@ -14,6 +14,7 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 use crate::AppEvent;
+use crate::lang::tr;
 
 const ICON: &[u8] = include_bytes!("../assets/logo/macos/9Flow.iconset/icon_32x32@2x.png");
 
@@ -32,6 +33,8 @@ pub struct Background {
     _tray: TrayIcon,
     status: MenuItem,
     stop: MenuItem,
+    open: MenuItem,
+    quit: MenuItem,
     said: String,
     need: Need,
     activity: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -39,8 +42,9 @@ pub struct Background {
 
 impl Background {
     pub fn start(proxy: &EventLoopProxy<AppEvent>) -> Result<Self, String> {
-        let (status, stop) = (MenuItem::new("", false, None), MenuItem::new("Stop the running flows", false, None));
-        let (open, quit) = (MenuItem::new("Open 9Flow", true, None), MenuItem::new("Quit 9Flow", true, None));
+        let (status, stop) =
+            (MenuItem::new("", false, None), MenuItem::new(tr!("Stop the running flows"), false, None));
+        let (open, quit) = (MenuItem::new(tr!("Open 9Flow"), true, None), MenuItem::new(tr!("Quit 9Flow"), true, None));
         let line = PredefinedMenuItem::separator();
         let menu = Menu::with_items(&[&status, &open, &stop, &line, &quit]).map_err(|e| e.to_string())?;
         let ids = [open.id(), stop.id(), quit.id()].map(|id| id.clone());
@@ -72,15 +76,19 @@ impl Background {
             );
         }
         let _tray = tray.map_err(|e| e.to_string())?;
-        Ok(Self { _tray, status, stop, said: String::new(), need: Need::Nothing, activity: None })
+        Ok(Self { _tray, status, stop, open, quit, said: String::new(), need: Need::Nothing, activity: None })
     }
 
     /// `running` names what is at work. Called often, so it does nothing if nothing changed.
     pub fn update(&mut self, running: &[&str], need: Need) {
         let said =
-            if running.is_empty() { "No flow is running".into() } else { format!("Running: {}", running.join(", ")) };
+            if running.is_empty() { tr!("No flow is running").into() } else { tr!("Running: {}", running.join(", ")) };
         if said != self.said {
             self.status.set_text(&said);
+            // The language may have changed too.
+            self.open.set_text(tr!("Open 9Flow"));
+            self.stop.set_text(tr!("Stop the running flows"));
+            self.quit.set_text(tr!("Quit 9Flow"));
             self.stop.set_enabled(!running.is_empty());
             self.said = said;
         }

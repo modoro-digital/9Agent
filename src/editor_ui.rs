@@ -11,6 +11,7 @@ use egui::{
 use crate::branch;
 use crate::editor::{Chosen, Cmd, Editor, Held, name};
 use crate::flow::{Kind, Step, WAIT_MAX};
+use crate::lang::{said, t, tr};
 use crate::look;
 use crate::ui::{self, Shell, short};
 
@@ -58,7 +59,7 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell) {
                 let saved =
                     flows.filter_map(|(p, f)| Some((p, f.as_mut().ok()?))).find(|(p, _)| Some(&**p) == file.as_ref());
                 let Some((path, flow)) = saved else {
-                    hint(ui, "Save the flow to give it a schedule.");
+                    hint(ui, tr!("Save the flow to give it a schedule."));
                     return;
                 };
                 let key = std::path::absolute(&path).unwrap_or(path.clone());
@@ -87,7 +88,7 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell) {
 fn head(ui: &mut Ui, e: &mut Editor, back: &mut bool, discard: &mut bool, cmds: &mut Vec<Cmd>) {
     let changed = e.changed();
     ui.horizontal(|ui| {
-        if ui.button("Back").clicked() {
+        if ui.button(tr!("Back")).clicked() {
             if changed {
                 e.leaving = true;
             } else {
@@ -103,23 +104,23 @@ fn head(ui: &mut Ui, e: &mut Editor, back: &mut bool, discard: &mut bool, cmds: 
         let keys = |ui: &Ui, m| !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(m, Key::Z));
         let redo_key = keys(ui, Modifiers::COMMAND | Modifiers::SHIFT);
         let undo_key = keys(ui, Modifiers::COMMAND);
-        if ui.add_enabled(undo, Button::new("Undo")).clicked() || undo_key {
+        if ui.add_enabled(undo, Button::new(tr!("Undo"))).clicked() || undo_key {
             e.undo(false);
         }
-        if ui.add_enabled(redo, Button::new("Redo")).clicked() || redo_key {
+        if ui.add_enabled(redo, Button::new(tr!("Redo"))).clicked() || redo_key {
             e.undo(true);
         }
         let problem = e.problem();
         let ready = problem.is_none();
-        if ui.add_enabled(ready && changed, Button::new("Save")).clicked() {
+        if ui.add_enabled(ready && changed, Button::new(tr!("Save"))).clicked() {
             cmds.push(Cmd::Save { run: false });
         }
-        let run = Button::new(RichText::new("Save and run").color(Color32::WHITE)).fill(look::accent());
-        if ui.add_enabled(ready, run).on_hover_text("Runs it in real tabs, where you can watch").clicked() {
+        let run = Button::new(RichText::new(tr!("Save and run")).color(Color32::WHITE)).fill(look::accent());
+        if ui.add_enabled(ready, run).on_hover_text(tr!("Runs it in real tabs, where you can watch")).clicked() {
             cmds.push(Cmd::Save { run: true });
         }
         match (&problem, &e.note) {
-            (Some(why), _) => drop(ui.colored_label(look::warn(), format!("Not ready yet: {why}"))),
+            (Some(why), _) => drop(ui.colored_label(look::warn(), tr!("Not ready yet: {}", said(why)))),
             (None, Some(Err(why))) => drop(ui.colored_label(look::bad(), why)),
             (None, Some(Ok(done))) if !changed => drop(ui.colored_label(look::good(), done)),
             _ => {}
@@ -127,13 +128,13 @@ fn head(ui: &mut Ui, e: &mut Editor, back: &mut bool, discard: &mut bool, cmds: 
     });
     if e.leaving && changed {
         ui.horizontal(|ui| {
-            ui.colored_label(look::warn(), "This flow has changes that are not saved.");
-            if ui.button("Keep them for later").clicked() {
+            ui.colored_label(look::warn(), tr!("This flow has changes that are not saved."));
+            if ui.button(tr!("Keep them for later")).clicked() {
                 e.leaving = false;
                 *back = true;
             }
-            *discard = ui.button("Discard them").clicked();
-            if ui.button("Stay here").clicked() {
+            *discard = ui.button(tr!("Discard them")).clicked();
+            if ui.button(tr!("Stay here")).clicked() {
                 e.leaving = false;
             }
         });
@@ -141,8 +142,8 @@ fn head(ui: &mut Ui, e: &mut Editor, back: &mut bool, discard: &mut bool, cmds: 
 }
 
 fn kinds(ui: &mut Ui, e: &mut Editor) {
-    ui.label(RichText::new("Steps").size(16.).strong());
-    hint(ui, "Drag one onto the flow, or click to add it after the chosen step.");
+    ui.label(RichText::new(tr!("Steps")).size(16.).strong());
+    hint(ui, tr!("Drag one onto the flow, or click to add it after the chosen step."));
     for (kind, about) in KINDS {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.), Sense::click_and_drag());
         if response.hovered() {
@@ -152,11 +153,11 @@ fn kinds(ui: &mut Ui, e: &mut Editor) {
         ui.painter().text(
             rect.left_center() + Vec2::new(46., 0.),
             Align2::LEFT_CENTER,
-            name(kind),
+            t(name(kind)),
             FontId::proportional(14.),
             look::ink(),
         );
-        let response = response.on_hover_text(about).on_hover_cursor(CursorIcon::Grab);
+        let response = response.on_hover_text(t(about)).on_hover_cursor(CursorIcon::Grab);
         if response.clicked() {
             let at = e.after_chosen();
             e.add(kind, at);
@@ -194,17 +195,17 @@ fn size_of(steps: &[Step], ix: usize) -> Vec2 {
 fn tags(step: &Step) -> Vec<(String, Color32)> {
     let mut out = vec![];
     if !step.notes.is_empty() {
-        out.push((format!("Note: {}", step.notes.replace('\n', " ")), look::warn()));
+        out.push((tr!("Note: {}", step.notes.replace('\n', " ")), look::warn()));
     }
     if step.ask_first {
-        out.push(("Asks you first".into(), look::link()));
+        out.push((tr!("Asks you first").into(), look::link()));
     }
     if step.may_fail {
-        out.push(("Goes on if it does not work".into(), look::muted()));
+        out.push((tr!("Goes on if it does not work").into(), look::muted()));
     }
     let learned = step.repeats() && matches!(step.kind, Kind::Do | Kind::Read | Kind::Fill);
     if learned {
-        out.push(("Repeats without AI".into(), look::good()));
+        out.push((tr!("Repeats without AI").into(), look::good()));
     }
     out
 }
@@ -212,9 +213,9 @@ fn tags(step: &Step) -> Vec<(String, Color32)> {
 fn text_of(step: &Step) -> (String, Color32) {
     match step.kind {
         Kind::Open => (step.url.clone().unwrap_or(step.prompt.clone()), look::muted()),
-        Kind::Wait => (format!("{} minutes", step.minutes.unwrap_or_default()), look::muted()),
+        Kind::Wait => (tr!("{} minutes", step.minutes.unwrap_or_default()), look::muted()),
         Kind::Do | Kind::Read | Kind::Fill | Kind::Ask if step.prompt.trim().is_empty() => {
-            ("Needs instructions".into(), look::bad())
+            (tr!("Needs instructions").into(), look::bad())
         }
         _ => (step.prompt.replace('\n', " "), look::muted()),
     }
@@ -311,7 +312,7 @@ fn canvas(ui: &mut Ui, e: &mut Editor) {
     {
         e.put(held, at);
     }
-    let hint = "Scroll to move, hold Command and scroll to zoom";
+    let hint = tr!("Scroll to move, hold Command and scroll to zoom");
     ui.painter().text(
         area.left_bottom() + Vec2::new(12., -10.),
         Align2::LEFT_BOTTOM,
@@ -340,14 +341,20 @@ impl Canvas<'_> {
         let edge = if self.editor.chosen == Chosen::Flow { look::ink() } else { Color32::TRANSPARENT };
         let p = self.ui.painter();
         p.rect(rect, 14., Color32::from_rgb(36, 88, 196), Stroke::new(2.0_f32, edge), StrokeKind::Inside);
-        self.text(rect.min + Vec2::new(14., 8.), CARD - 28., "Start", 15., Color32::WHITE);
-        let about = "Schedule, rules and report";
+        self.text(rect.min + Vec2::new(14., 8.), CARD - 28., tr!("Start"), 15., Color32::WHITE);
+        let about = tr!("Schedule, rules and report");
         self.text(rect.min + Vec2::new(14., 28.), CARD - 28., about, 12.5, Color32::from_rgb(226, 232, 255));
         if response.clicked() {
             self.chosen = Some(Chosen::Flow);
         }
         let end = Pos2::new(0., rect.bottom() + high + 14.);
-        self.ui.painter().text(end, Align2::CENTER_CENTER, "End of the flow", FontId::proportional(13.), look::muted());
+        self.ui.painter().text(
+            end,
+            Align2::CENTER_CENTER,
+            tr!("End of the flow"),
+            FontId::proportional(13.),
+            look::muted(),
+        );
         rect.bottom()
     }
 
@@ -404,7 +411,7 @@ impl Canvas<'_> {
         }
         egui::Popup::menu(&response).show(|ui| {
             for (kind, about) in KINDS {
-                if ui.button(name(kind)).on_hover_text(about).clicked() {
+                if ui.button(t(name(kind))).on_hover_text(t(about)).clicked() {
                     self.add = Some((kind, at));
                 }
             }
@@ -431,7 +438,7 @@ impl Canvas<'_> {
         }
         tile(self.ui, rect.min + Vec2::new(28., 29.), step.kind);
         let left = rect.left() + 52.;
-        let title = if step.name.is_empty() { name(step.kind) } else { &step.name };
+        let title = if step.name.is_empty() { t(name(step.kind)) } else { &step.name };
         // The number the log and messages use.
         let title = if ix == 0 { title.to_owned() } else { format!("{}. {title}", self.editor.number(ix)) };
         self.text(Pos2::new(left, rect.top() + 9.), CARD - 64., &title, 14.5, look::ink());
@@ -491,7 +498,7 @@ impl Canvas<'_> {
             // Beside the last path, where the next one would be.
             if split || paths.len() < branch::TOGETHER_MAX {
                 let at = Rect::from_center_size(Pos2::new(top.x + whole / 2. + 4., bar + HEAD / 2.), Vec2::splat(24.));
-                let about = if split { "Add a path" } else { "Add an agent" };
+                let about = if split { tr!("Add a path") } else { tr!("Add an agent") };
                 if self.ui.put(at, Button::new("+").corner_radius(12)).on_hover_text(about).clicked() {
                     self.add_path = Some(part);
                 }
@@ -506,11 +513,11 @@ impl Canvas<'_> {
         if let Some((_, _, at)) = self.drop {
             let rect = Rect::from_center_size(at, Vec2::new(230., 34.));
             self.ui.painter().rect(rect, 12., look::accent(), Stroke::new(2.0_f32, Color32::WHITE), StrokeKind::Inside);
-            let text = "Put it here";
+            let text = tr!("Put it here");
             self.ui.painter().text(at, Align2::CENTER_CENTER, text, FontId::proportional(13.), Color32::WHITE);
         }
         let text = match held {
-            Held::New(kind) => name(kind),
+            Held::New(kind) => t(name(kind)),
             Held::Step(ix) => &self.steps[ix].name,
         };
         let galley = self.ui.painter().layout_no_wrap(short(text, 34), FontId::proportional(14.), Color32::WHITE);
@@ -524,12 +531,12 @@ impl Canvas<'_> {
 
 fn condition(path: &Step, split: bool, last: bool) -> (String, Color32) {
     match (&path.shows, &path.url) {
-        _ if last => ("When nothing else fits".into(), look::muted()),
-        (Some(words), _) if split => (format!("Page shows \"{words}\""), look::muted()),
-        _ if split && path.prompt.trim().is_empty() => ("Say when to take it".into(), look::bad()),
+        _ if last => (tr!("When nothing else fits").into(), look::muted()),
+        (Some(words), _) if split => (tr!("Page shows \"{}\"", words), look::muted()),
+        _ if split && path.prompt.trim().is_empty() => (tr!("Say when to take it").into(), look::bad()),
         _ if split => (path.prompt.replace('\n', " "), look::muted()),
         (_, Some(url)) => (url.clone(), look::muted()),
-        _ => ("Begins on the same page".into(), look::muted()),
+        _ => (tr!("Begins on the same page").into(), look::muted()),
     }
 }
 
@@ -560,9 +567,11 @@ fn field(ui: &mut Ui, e: &mut Editor, title: &str, about: &str, rows: usize, of:
 }
 
 fn whole(ui: &mut Ui, e: &mut Editor) {
-    ui.label(RichText::new("The whole flow").size(16.).strong());
-    field(ui, e, "Rules for every step", "Never buy anything. Keep a link for every number.", 3, |e| &mut e.flow.rules);
-    hint(ui, "The AI reads these whenever it works on this flow.");
+    ui.label(RichText::new(tr!("The whole flow")).size(16.).strong());
+    field(ui, e, tr!("Rules for every step"), tr!("Never buy anything. Keep a link for every number."), 3, |e| {
+        &mut e.flow.rules
+    });
+    hint(ui, tr!("The AI reads these whenever it works on this flow."));
     ui.add_space(8.);
 }
 
@@ -581,22 +590,24 @@ fn details(ui: &mut Ui, e: &mut Editor, ix: usize) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.), Sense::hover());
         tile(ui, rect.center(), kind);
-        ui.label(RichText::new(name(kind)).size(16.).strong());
+        ui.label(RichText::new(t(name(kind))).size(16.).strong());
     });
     if kind == Kind::Send {
         // Its name leads to the place, which is kept apart from the flow.
         ui.label(&e.flow.steps[ix].name);
-        hint(ui, "Choose the place, or remove this step, under Send the report in the list of flows.");
+        hint(ui, tr!("Choose the place, or remove this step, under Send the report in the list of flows."));
     } else {
-        field(ui, e, "Name", name(kind), 1, |e| &mut e.flow.steps[ix].name);
+        field(ui, e, tr!("Name"), t(name(kind)), 1, |e| &mut e.flow.steps[ix].name);
     }
     let (title, about) = match kind {
-        Kind::Do => ("What the agent should do", "Search for the product name and sort by lowest price."),
-        Kind::Read => ("What to collect", "Collect the name, price and stock status of the first five."),
-        Kind::Fill => ("What to fill in", "Fill in the contact form with the details collected before."),
-        Kind::Ask => ("What to ask you", "Look at the draft in the tab. Press Continue if it is right."),
-        Kind::Report => ("What the report contains", "A table with name, price and link, then three findings."),
-        Kind::Split => ("What to look at", "Compare today's price with the last report."),
+        Kind::Do => (tr!("What the agent should do"), tr!("Search for the product name and sort by lowest price.")),
+        Kind::Read => (tr!("What to collect"), tr!("Collect the name, price and stock status of the first five.")),
+        Kind::Fill => (tr!("What to fill in"), tr!("Fill in the contact form with the details collected before.")),
+        Kind::Ask => (tr!("What to ask you"), tr!("Look at the draft in the tab. Press Continue if it is right.")),
+        Kind::Report => {
+            (tr!("What the report contains"), tr!("A table with name, price and link, then three findings."))
+        }
+        Kind::Split => (tr!("What to look at"), tr!("Compare today's price with the last report.")),
         _ => ("", ""),
     };
     if !title.is_empty() {
@@ -604,67 +615,74 @@ fn details(ui: &mut Ui, e: &mut Editor, ix: usize) {
     }
     match kind {
         Kind::Open => {
-            field(ui, e, "Address", "https://", 1, |e| e.flow.steps[ix].url.get_or_insert_default());
+            field(ui, e, tr!("Address"), "https://", 1, |e| e.flow.steps[ix].url.get_or_insert_default());
         }
         Kind::Wait => {
             ui.add_space(8.);
             let mut minutes = e.flow.steps[ix].minutes.unwrap_or(10);
-            let drag = egui::DragValue::new(&mut minutes).range(1..=WAIT_MAX).suffix(" minutes");
+            let drag = egui::DragValue::new(&mut minutes).range(1..=WAIT_MAX).suffix(tr!(" minutes"));
             let before = e.flow.clone();
             let response = ui.add(drag);
             if response.changed() {
                 e.flow.steps[ix].minutes = Some(minutes);
                 e.typed(response.id, before);
             }
-            hint(ui, "9Flow has to stay open meanwhile. To wait for days, make a second flow with its own schedule.");
+            hint(
+                ui,
+                tr!("9Flow has to stay open meanwhile. To wait for days, make a second flow with its own schedule."),
+            );
         }
         Kind::Split | Kind::Parallel => {
             ui.add_space(8.);
-            ui.label(RichText::new(if kind == Kind::Split { "Paths" } else { "Agents" }).strong());
+            ui.label(RichText::new(if kind == Kind::Split { tr!("Paths") } else { tr!("Agents") }).strong());
             for p in branch::paths(&e.flow.steps, ix) {
                 if ui.button(&e.flow.steps[p.start].name).clicked() {
                     e.chosen = Chosen::Step(p.start);
                 }
             }
-            if ui.button(if kind == Kind::Split { "Add a path" } else { "Add an agent" }).clicked() {
+            if ui.button(if kind == Kind::Split { tr!("Add a path") } else { tr!("Add an agent") }).clicked() {
                 e.add_path(ix);
             }
         }
         _ => {}
     }
     if matches!(kind, Kind::Do | Kind::Read | Kind::Fill | Kind::Report | Kind::Split) {
-        let about = "Use the sale price, not the crossed-out one.";
-        field(ui, e, "Notes for this step", about, 3, |e| &mut e.flow.steps[ix].notes);
-        hint(ui, "Exceptions, limits and mistakes to avoid.");
+        let about = tr!("Use the sale price, not the crossed-out one.");
+        field(ui, e, tr!("Notes for this step"), about, 3, |e| &mut e.flow.steps[ix].notes);
+        hint(ui, tr!("Exceptions, limits and mistakes to avoid."));
     }
     if ix > 0 && kind != Kind::Ask {
         ui.add_space(8.);
+        let about = tr!(
+            "The flow stops before it until you press Continue. Buying, sending and deleting have their own setting."
+        );
+        check(ui, e, tr!("Ask me before this step"), about, |e| &mut e.flow.steps[ix].ask_first);
         let about =
-            "The flow stops before it until you press Continue. Buying, sending and deleting have their own setting.";
-        check(ui, e, "Ask me before this step", about, |e| &mut e.flow.steps[ix].ask_first);
-        let about = "The report says what went wrong. It still stops if you say no, or if it is not clear whether a \
-                     purchase or a message went through.";
-        check(ui, e, "Go on if it does not work", about, |e| &mut e.flow.steps[ix].may_fail);
+            tr!("The report says what went wrong. It still stops if you say no, or if it is not clear whether a \
+                     purchase or a message went through.");
+        check(ui, e, tr!("Go on if it does not work"), about, |e| &mut e.flow.steps[ix].may_fail);
     }
     if matches!(kind, Kind::Do | Kind::Read | Kind::Fill) {
         ui.add_space(8.);
         if e.flow.steps[ix].repeats() {
-            ui.colored_label(look::good(), "Repeats without AI, the way it was learned.");
-            hint(ui, "If you change the instructions or notes, the AI does it once more and learns it again.");
+            ui.colored_label(look::good(), tr!("Repeats without AI, the way it was learned."));
+            hint(ui, tr!("If you change the instructions or notes, the AI does it once more and learns it again."));
         } else {
             hint(
                 ui,
-                "The AI does this step. If it is the same every day, a run you start yourself teaches 9Flow to repeat it.",
+                tr!(
+                    "The AI does this step. If it is the same every day, a run you start yourself teaches 9Flow to repeat it."
+                ),
             );
         }
     }
     if ix > 0 {
         ui.add_space(12.);
         ui.horizontal(|ui| {
-            if kind != Kind::Send && ui.button("Duplicate").clicked() {
+            if kind != Kind::Send && ui.button(tr!("Duplicate")).clicked() {
                 e.copy(ix);
             }
-            if kind != Kind::Send && ui.button(RichText::new("Delete").color(look::bad())).clicked() {
+            if kind != Kind::Send && ui.button(RichText::new(tr!("Delete")).color(look::bad())).clicked() {
                 e.remove(ix);
             }
         });
@@ -676,42 +694,44 @@ fn path(ui: &mut Ui, e: &mut Editor, ix: usize) {
     let split = e.flow.steps[part].kind == Kind::Split;
     let paths = branch::paths(&e.flow.steps, part);
     let last = split && paths.last().is_some_and(|p| p.start == ix);
-    ui.label(RichText::new(if split { "Path" } else { "Agent" }).size(16.).strong());
-    field(ui, e, "Name", "", 1, |e| &mut e.flow.steps[ix].name);
+    ui.label(RichText::new(if split { tr!("Path") } else { tr!("Agent") }).size(16.).strong());
+    field(ui, e, tr!("Name"), "", 1, |e| &mut e.flow.steps[ix].name);
     if last {
-        hint(ui, "This path is taken when nothing else fits. Leave it empty to go straight on.");
+        hint(ui, tr!("This path is taken when nothing else fits. Leave it empty to go straight on."));
     } else if split {
         let mut words = e.flow.steps[ix].shows.is_some();
         ui.add_space(8.);
-        ui.label(RichText::new("Take this path when").strong());
+        ui.label(RichText::new(tr!("Take this path when")).strong());
         let was = words;
-        ui.radio_value(&mut words, false, "the AI finds that this is true");
-        ui.radio_value(&mut words, true, "the page shows certain words, without AI");
+        ui.radio_value(&mut words, false, tr!("the AI finds that this is true"));
+        ui.radio_value(&mut words, true, tr!("the page shows certain words, without AI"));
         if words != was {
             e.change(|e| e.flow.steps[ix].shows = words.then(String::new));
         }
         if words {
-            field(ui, e, "Words on the page", "Sold out", 1, |e| e.flow.steps[ix].shows.get_or_insert_default());
+            field(ui, e, tr!("Words on the page"), tr!("Sold out"), 1, |e| {
+                e.flow.steps[ix].shows.get_or_insert_default()
+            });
         } else {
-            field(ui, e, "Condition", "A price is at least 10% lower than last time.", 3, |e| {
+            field(ui, e, tr!("Condition"), tr!("A price is at least 10% lower than last time."), 3, |e| {
                 &mut e.flow.steps[ix].prompt
             });
         }
-        hint(ui, "If every path but the last goes by words, the split needs no AI.");
+        hint(ui, tr!("If every path but the last goes by words, the split needs no AI."));
     } else {
-        field(ui, e, "Page its tab opens", "https://", 1, |e| e.flow.steps[ix].url.get_or_insert_default());
+        field(ui, e, tr!("Page its tab opens"), "https://", 1, |e| e.flow.steps[ix].url.get_or_insert_default());
         if e.flow.steps[ix].url.as_ref().is_some_and(String::is_empty) {
             e.flow.steps[ix].url = None;
         }
-        hint(ui, "Leave it empty to begin on the page the flow is on.");
+        hint(ui, tr!("Leave it empty to begin on the page the flow is on."));
     }
     ui.add_space(12.);
-    let delete = Button::new(RichText::new("Delete").color(look::bad()));
+    let delete = Button::new(RichText::new(tr!("Delete")).color(look::bad()));
     if ui.add_enabled(paths.len() > 2 && !last, delete).clicked() {
         e.remove(ix);
     }
     if paths.len() < 3 {
-        hint(ui, "Two are the least. To remove them, delete the step they belong to.");
+        hint(ui, tr!("Two are the least. To remove them, delete the step they belong to."));
     }
 }
 

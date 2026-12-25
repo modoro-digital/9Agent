@@ -332,3 +332,9 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
     for which there were no keys and no model here.
   - Later, if wanted: OpenAI also lets open-source apps register for plan usage directly, without Codex.
   - The chat bubble starts in the bottom right corner.
+- 2026-12-25: The chat in three modes, as the owner named them: Float, Right side, Full size (`src/chat.rs`). Languages
+  (`src/lang.rs`, `lang/vi.toml`): English is the source, Vietnamese the first translation, and a test finds texts that a
+  language lacks. What is written to disk stays English and is translated where a person sees it.
+  - Tested in the running window: the modes, the live picture in full size, the divider and its narrowest width, switching
+    the language without a restart, and home, flows, history, editor and settings in Vietnamese.
+  - Known: the default bot is called "Main bot" in every language, since its name is saved.

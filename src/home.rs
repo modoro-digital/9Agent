@@ -6,6 +6,7 @@ use egui::{
 };
 
 use crate::chat;
+use crate::lang::tr;
 use crate::look::{self, Icon};
 use crate::tab::Tab;
 use crate::ui::{Cmd, Shell, Side, flow_row};
@@ -52,7 +53,7 @@ fn search(ui: &mut Ui, shell: &mut Shell, width: f32) {
     let edit = TextEdit::singleline(&mut shell.home_text)
         .id(id)
         .font(FontId::proportional(16.))
-        .hint_text(egui::RichText::new("Search or enter an address").size(16.))
+        .hint_text(egui::RichText::new(tr!("Search or enter an address")).size(16.))
         .frame(Frame::NONE)
         .vertical_align(Align::Center);
     let inner = Rect::from_min_max(rect.min + vec2(48., 0.), rect.max - vec2(20., 0.));
@@ -68,17 +69,20 @@ fn flows(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
         shell.flows.iter().filter(|(path, flow)| flow.is_ok() && bots.of(path).id == shell.bot).cloned().collect();
     let name = bots.get(&shell.bot).map(|b| b.name.clone()).unwrap_or_default();
     ui.horizontal(|ui| {
-        ui.label(look::title(if bots.all.len() > 1 { format!("Flows of {name}") } else { "Your flows".into() }, 14.));
+        ui.label(look::title(
+            if bots.all.len() > 1 { tr!("Flows of {}", name) } else { tr!("Your flows").into() },
+            14.,
+        ));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !mine.is_empty() && ui.link("Teach a new flow").clicked() {
+            if !mine.is_empty() && ui.link(tr!("Teach a new flow")).clicked() {
                 shell.chat.teach();
             }
         });
     });
     if mine.is_empty() {
-        ui.label("Open a website and tell 9Flow what to do there. It shows you each step, and repeats them whenever you like.");
+        ui.label(tr!("Open a website and tell 9Flow what to do there. It shows you each step, and repeats them whenever you like."));
         ui.add_space(4.);
-        if ui.add(look::primary("Teach the first flow").min_size(Vec2::new(0., 32.))).clicked() {
+        if ui.add(look::primary(tr!("Teach the first flow")).min_size(Vec2::new(0., 32.))).clicked() {
             shell.chat.teach();
         }
         return;

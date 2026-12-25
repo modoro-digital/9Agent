@@ -23,6 +23,7 @@ use crate::agent::{Action, Target, Usage};
 use crate::approvals;
 use crate::flow::ScriptStep;
 use crate::history;
+use crate::lang::tr;
 use crate::limits::{self, Access};
 use crate::motion::Motion;
 use crate::pace::{Pace, WAITS};
@@ -288,8 +289,8 @@ impl Tab {
         self.webview
             .page_title()
             .filter(|t| !t.is_empty())
-            .or_else(|| self.webview.url().map(|u| u.host_str().unwrap_or("New tab").to_owned()))
-            .unwrap_or_else(|| "New tab".into())
+            .or_else(|| self.webview.url().map(|u| u.host_str().unwrap_or(tr!("New tab")).to_owned()))
+            .unwrap_or_else(|| tr!("New tab").into())
     }
 
     pub fn animating(&self) -> bool {

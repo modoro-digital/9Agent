@@ -46,6 +46,7 @@ use crate::editor::{self, Editor};
 use crate::flow::{self, Flow};
 use crate::guard;
 use crate::history;
+use crate::lang;
 use crate::limits::{self, Limits};
 use crate::look;
 use crate::memory;
@@ -58,7 +59,7 @@ use crate::schedule;
 use crate::screen::{self, Screen};
 use crate::send_ui;
 use crate::sends;
-use crate::settings;
+use crate::settings::{self, ChatMode};
 use crate::settings_ui;
 use crate::share;
 use crate::share_ui;
@@ -614,6 +615,7 @@ impl Browser {
             take(e);
             Default::default()
         });
+        lang::choose(settings.language.as_deref());
         // Codex needs no key, so it is the better start for someone who has not set one.
         let codex = std::env::var_os("ANTHROPIC_API_KEY").is_none() && on_path("codex");
         let provider = settings.provider.unwrap_or(if codex { Provider::Codex } else { Provider::Claude });
@@ -1795,8 +1797,9 @@ impl Browser {
         }
         self.lesson_bot = self.tab(id).map(|t| t.bot.clone()).unwrap_or(bots::MAIN.into());
         self.shell.teach.tab = Some(id);
-        if !self.shell.settings.chat_beside {
-            self.shell.chat.make_room();
+        // At the right side it leaves the page free, and in full size it shows a picture of it.
+        if self.shell.settings.chat == ChatMode::Float {
+            self.shell.chat.open = false;
         }
         true
     }
@@ -1932,6 +1935,7 @@ impl Browser {
                 let saved = settings::save(Path::new(""), &settings);
                 self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
                 self.pace.gap.set(Duration::from_secs(settings.page_gap().into()));
+                lang::choose(settings.language.as_deref());
                 self.shell.settings = settings;
             }
             Cmd::SaveApprovals(path, approvals) => {
@@ -2203,6 +2207,7 @@ fn page_key(event: &KeyEvent) -> Option<Key> {
 
 /// A message from macOS, for when 9Flow is not in front. Only fixed words: a flow's or website's could mislead there.
 fn notify(text: &str) {
+    let text = &lang::said(text);
     if cfg!(target_os = "macos") {
         let script = "on run argv\ndisplay notification (item 1 of argv) with title \"9Flow\"\nend run";
         // Without it the window still shows the same.
