@@ -4,8 +4,7 @@
 //! Servo writes its cookies there when 9Flow quits, and reads them when it starts. Two windows at once would overwrite
 //! each other's, so only the first one gets the folder.
 //!
-//! Left out on purpose: encryption of our own. Its key would have to lie on the same computer for flows that run
-//! unattended. FileVault protects the disk.
+//! On a Mac the files in it are encrypted, see `vault.rs`.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};

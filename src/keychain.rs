@@ -1,4 +1,5 @@
-//! Keeps the API keys for Claude and Composio in the macOS Keychain, only when the person asks for it.
+//! Keeps keys in the macOS Keychain: the API keys for Claude and Composio, only when the person asks for it, and the key that
+//! encrypts sign-ins on this computer, which 9Flow makes itself.
 //!
 //! Left out on purpose: any other place to save a key, such as a file. Elsewhere the key is kept until you quit.
 
@@ -7,6 +8,7 @@ use security_framework::passwords::{delete_generic_password, get_generic_passwor
 const SERVICE: &str = "9Flow";
 const ACCOUNT: &str = "Claude API key";
 const COMPOSIO: &str = "Composio API key";
+const SIGN_INS: &str = "Key for sign-ins";
 /// errSecItemNotFound
 const NOT_FOUND: i32 = -25300;
 
@@ -29,6 +31,23 @@ pub fn save_composio(key: &str) -> Result<(), String> {
 
 pub fn load_composio() -> Result<Option<String>, String> {
     load_as(COMPOSIO)
+}
+
+/// The key for sign-ins, made the first time.
+pub fn sign_ins_key() -> Result<[u8; 32], String> {
+    let load = || match get_generic_password(SERVICE, SIGN_INS) {
+        Ok(bytes) => <[u8; 32]>::try_from(bytes).map(Some).map_err(|_| "it is not 32 bytes long".to_owned()),
+        Err(e) if e.code() == NOT_FOUND => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    if let Some(key) = load()? {
+        return Ok(key);
+    }
+    let mut key = [0; 32];
+    aws_lc_rs::rand::fill(&mut key).map_err(|_| "no random numbers")?;
+    set_generic_password(SERVICE, SIGN_INS, &key).map_err(|e| e.to_string())?;
+    // A key that cannot be read back would lock the sign-ins away at the next start.
+    load()?.filter(|k| *k == key).ok_or("it was not kept".into())
 }
 
 fn save_as(account: &str, key: &str) -> Result<(), String> {

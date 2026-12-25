@@ -756,7 +756,9 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
 
 fn page(ui: &Ui, tab: &Tab, ix: usize, rect: Rect, small: bool) {
     let page = tab.screen.context();
-    if let Some(blit) = if small { tab.small.as_ref().map(|(c, _)| c) } else { Some(&*page) }.and_then(|c| c.render_to_parent_callback()) {
+    if let Some(blit) = if small { tab.small.as_ref().map(|(c, _)| c) } else { Some(&*page) }
+        .and_then(|c| c.render_to_parent_callback())
+    {
         ui.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {

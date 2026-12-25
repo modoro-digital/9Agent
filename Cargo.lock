@@ -4567,6 +4567,8 @@ name = "nineflow"
 version = "0.1.0"
 dependencies = [
  "anthropic",
+ "argon2",
+ "aws-lc-rs",
  "block2 0.6.2",
  "chrono",
  "egui",
@@ -4580,12 +4582,14 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "reqwest",
  "rmcp",
+ "rusqlite",
  "rustls",
  "security-framework",
  "serde",
  "serde_json",
  "servo",
  "servo-allocator",
+ "servo-base",
  "tikv-jemalloc-sys",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
@@ -6944,8 +6948,6 @@ dependencies = [
 [[package]]
 name = "servo-base"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05a218b318fdaa2bcea92be637866b2fe0733400e737d6dd98ab3185e287c8a3"
 dependencies = [
  "accesskit",
  "crossbeam-channel",

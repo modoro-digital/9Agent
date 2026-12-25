@@ -6,12 +6,14 @@
 //! codex.rs  GPT through the Codex CLI
 //! teach.rs  learning a flow from chat   replay.rs repeating it without a model
 //! chat.rs  the chat window and bubble
-//! keychain.rs the saved API key (macOS)
+//! keychain.rs the saved API keys and the key for sign-ins (macOS)
 //! motion.rs how the cursor moves and types
 //! approvals.rs steps the person allowed ahead
 //! limits.rs what an agent may reach and do   guard.rs checks every connection
 //! schedule.rs when flows run by themselves   history.rs how earlier runs went
 //! profile.rs sign-ins, kept between starts   settings.rs the model to use
+//! bots.rs   whose sign-ins and flows   bots_ui.rs their panel   bot_file.rs a bot in one file
+//! vault.rs  encrypts sign-ins on disk (macOS)   seal.rs encrypts one file
 //! background.rs working without a window   login.rs starting with the computer (macOS)
 //! sends.rs  where reports go   send_ui.rs choosing that   composio.rs apps through Composio
 //! share.rs  giving a flow away and taking one in   share_ui.rs its panel
@@ -27,6 +29,7 @@ mod approvals;
 mod background;
 mod beside;
 mod blocklist;
+mod bot_file;
 mod bots;
 mod bots_ui;
 mod branch;
@@ -60,6 +63,7 @@ mod proof;
 mod replay;
 mod schedule;
 mod screen;
+mod seal;
 mod send_ui;
 mod sends;
 mod settings;
@@ -70,6 +74,8 @@ mod shell_path;
 mod tab;
 mod teach;
 mod ui;
+#[cfg(target_os = "macos")]
+mod vault;
 
 use tokio::sync::oneshot;
 use url::Url;
@@ -138,7 +144,7 @@ pub enum AppEvent {
     /// What came of sending a test.
     Tried(Result<String, String>),
     /// The person chose a file.
-    Picked(share_ui::Cmd),
+    Picked(ui::Cmd),
     /// From the menu bar.
     Show,
     StopFlows,
