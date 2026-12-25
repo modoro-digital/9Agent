@@ -478,7 +478,11 @@ fn running<'a>(tabs: &'a [Tab], path: &Path) -> Option<&'a Tab> {
 /// A flow in a list. Returns whether the person wants to see more of it.
 pub fn flow_row(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], path: &Path, flow: &Flow, open: bool) -> bool {
     let tab = running(tabs, path);
-    let (about, color) = status(shell, tab, path);
+    let (mut about, mut color) = status(shell, tab, path);
+    if let (Some(maker), None) = (&flow.maker, tab) {
+        // Beside the button that runs it, because the person may not have read it yet.
+        (about, color) = (format!("Made by {}. {about}", short(maker, 24)), look::warn());
+    }
     let (rect, row) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), Sense::click());
     row.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, open, &flow.name));
     if row.hovered() {

@@ -2110,6 +2110,10 @@ pub fn on_path(program: &str) -> bool {
 /// A website's icon, for its tab.
 fn icon(ctx: &egui::Context, image: &servo::Image) -> Option<egui::TextureHandle> {
     let size = [image.width as usize, image.height as usize];
+    // The website chooses the size, and a picture larger than the graphics card takes would end 9Flow.
+    if size[0].max(size[1]) > 512 {
+        return None;
+    }
     let rgba: Vec<u8> = match image.format {
         servo::PixelFormat::RGBA8 => image.data().to_vec(),
         servo::PixelFormat::BGRA8 => {

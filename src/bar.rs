@@ -6,6 +6,7 @@ use egui::{
     Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use servo::LoadStatus;
+use url::Url;
 
 use crate::bots_ui;
 use crate::editor;
@@ -188,13 +189,28 @@ fn menu(button: &egui::Response, width: f32) -> Popup<'_> {
     Popup::menu(button).width(width).gap(6.).close_behavior(PopupCloseBehavior::CloseOnClick)
 }
 
+/// An address as it stands there while nobody types. Never with a name before the site: `https://bank.com@evil.com` leads
+/// to evil.com.
+fn shown(url: &Url) -> String {
+    let mut url = url.clone();
+    let _ = (url.set_username(""), url.set_password(None));
+    let text = url.to_string();
+    text.strip_prefix("https://").unwrap_or(&text).trim_end_matches('/').to_owned()
+}
+
+/// Where the site is in what `shown` returns.
+fn host_in(text: &str) -> std::ops::Range<usize> {
+    let start = text.find("://").filter(|at| !text[..*at].contains(['/', '?', '#'])).map_or(0, |at| at + 3);
+    let end = text[start..].find(['/', '?', '#']).map_or(text.len(), |at| start + at);
+    start..end
+}
+
 /// The address with room for the buttons to its right.
 fn address(ui: &mut Ui, shell: &mut Shell, tab: &Tab) {
     let url = tab.webview.url().filter(|_| !tab.is_home());
     if !shell.editing {
         // Without what is the same for every site.
-        let text = url.as_ref().map(|u| u.to_string()).unwrap_or_default();
-        shell.location = text.strip_prefix("https://").unwrap_or(&text).trim_end_matches('/').to_owned();
+        shell.location = url.as_ref().map(shown).unwrap_or_default();
     }
     ui.add_space(4.);
     let width = ui.available_width() - 4. * 36. - 8.;
@@ -213,11 +229,16 @@ fn address(ui: &mut Ui, shell: &mut Shell, tab: &Tab) {
     // The site stands out, because it says where one is.
     let mut paint = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
         let text = text.as_str();
-        let host = if editing { text.len() } else { text.find('/').unwrap_or(text.len()) };
+        let host = if editing { 0..text.len() } else { host_in(text) };
         let font = FontId::proportional(13.5);
         let mut job = LayoutJob::default();
-        job.append(&text[..host], 0., TextFormat::simple(font.clone(), look::ink()));
-        job.append(&text[host..], 0., TextFormat::simple(font, look::muted()));
+        for (part, color) in [
+            (&text[..host.start], look::muted()),
+            (&text[host.clone()], look::ink()),
+            (&text[host.end..], look::muted()),
+        ] {
+            job.append(part, 0., TextFormat::simple(font.clone(), color));
+        }
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let edit = TextEdit::singleline(&mut shell.location)
@@ -345,4 +366,22 @@ fn note<R>(ui: &mut Ui, id: impl std::hash::Hash, color: Color32, text: &str, bu
         .inner
     });
     panel.inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_shows_the_site_one_is_really_on() {
+        for (url, text, host) in [
+            ("https://bank.com@evil.com/a", "evil.com/a", "evil.com"),
+            ("https://bank.com:pw@evil.com/", "evil.com", "evil.com"),
+            ("http://a.com/x?to=https://bank.com", "http://a.com/x?to=https://bank.com", "a.com"),
+            ("https://a.com/?u=https://bank.com/b", "a.com/?u=https://bank.com/b", "a.com"),
+        ] {
+            let seen = shown(&Url::parse(url).unwrap());
+            assert_eq!((seen.as_str(), &seen[host_in(&seen)]), (text, host));
+        }
+    }
 }

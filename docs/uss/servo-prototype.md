@@ -308,3 +308,7 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
     bot menu, flows, settings, chat, flow editor, all tabs, a flow that waits. macOS's three buttons are in the row of tabs, and
     clicks on tabs reach 9Flow.
   - Not tested: moving the window with a real mouse, full screen, and Windows.
+  - Memory: the same five pages 521 MB, Chrome 537 MB. BBC News did not load in either.
+  - Review after it: the address leaves out a name before the site, which could pass for the site; a list says beside the run
+    button who else made a flow; a website's icon larger than 512 pixels is not used. As before, agents are told apart only by
+    the name they give.
