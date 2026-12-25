@@ -25,6 +25,7 @@ use crate::flow::ScriptStep;
 use crate::limits::{self, Access};
 use crate::motion::Motion;
 use crate::pace::{Pace, WAITS};
+use crate::screen::Screen;
 
 const PAGE_JS: &str = include_str!("page.js");
 const LISTS_JS: &str = include_str!("lists.js");
@@ -196,7 +197,9 @@ struct Job {
 pub struct Tab {
     pub id: u64,
     pub webview: WebView,
-    pub ctx: Rc<OffscreenRenderingContext>,
+    pub screen: Rc<Screen>,
+    /// For the view of all tabs, and only while that shows.
+    pub small: Option<(OffscreenRenderingContext, Instant)>,
     pub agent: Option<AgentInfo>,
     pub cursor: DevicePoint,
     pub clicked: Option<Instant>,
@@ -218,13 +221,14 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn new(id: u64, webview: WebView, ctx: Rc<OffscreenRenderingContext>, pace: Rc<Pace>) -> Self {
+    pub fn new(id: u64, webview: WebView, screen: Rc<Screen>, pace: Rc<Pace>) -> Self {
         let cursor = DevicePoint::new(80., 80.);
         let motion = Motion::default();
         Self {
             id,
             webview,
-            ctx,
+            screen,
+            small: None,
             agent: None,
             cursor,
             clicked: None,
@@ -381,10 +385,10 @@ impl Tab {
 
     /// Saves the part of the page that shows.
     pub fn picture(&self, file: PathBuf, reply: oneshot::Sender<bool>) {
-        self.webview.paint();
-        let size = self.ctx.size();
+        self.screen.paint(&self.webview);
+        let size = self.screen.size();
         let all = DeviceIntRect::from_size(euclid::Size2D::new(size.width as i32, size.height as i32));
-        let Some(image) = self.ctx.read_to_image(all) else {
+        let Some(image) = self.screen.context().read_to_image(all) else {
             let _ = reply.send(false);
             return;
         };

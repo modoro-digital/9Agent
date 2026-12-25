@@ -8,7 +8,6 @@ use egui::{
     Align, Align2, Area, Color32, CornerRadius, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Order,
     Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
-use servo::RenderingContext;
 
 use crate::editor;
 use crate::flow::{Flow, Kind};
@@ -95,7 +94,7 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     let chat = &mut shell.chat;
     // Steps aside when it would cover the spot the agent works on.
     if let (Some(tab), None, false) = (working, chat.held, chat.open) {
-        let size = tab.ctx.size();
+        let size = tab.screen.size();
         let scale = Vec2::new(area.width() / size.width.max(1) as f32, area.height() / size.height.max(1) as f32);
         let cursor = area.min + Vec2::new(tab.cursor.x * scale.x, tab.cursor.y * scale.y);
         if bubble_at(chat, area).expand(40.).contains(cursor) {

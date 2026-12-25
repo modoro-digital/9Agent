@@ -250,3 +250,24 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
 - 2026-12-25: Eighteenth review. A run remembers which flow it began with, instead of when, because that clock stands still
   while the computer sleeps. By clicks: "Always in this Flow" was remembered for the same flow; for one that was changed
   while it ran, the step was done once and nothing was remembered.
+- 2026-12-25: Memory below Chrome's, by changing Servo. All tabs share one painter (`vendor/servo-paint`, `src/screen.rs`) and
+  only the one in view is drawn. The same five pages as before, one after the other, two runs:
+
+  | Tabs open | Before | Now | Chrome |
+  |---|---|---|---|
+  | none | 67 MB | 66 to 67 MB | 221 to 263 MB |
+  | Books to Scrape | 180 MB | 178 to 180 MB | 258 to 302 MB |
+  | and a long Wikipedia article | 436 MB | 367 to 371 MB | 381 to 418 MB |
+  | and Hacker News | 484 MB | 380 to 381 MB | 371 to 408 MB |
+  | and BBC News | 524 to 531 MB | 391 to 392 MB | 393 to 441 MB |
+  | and GitHub | 732 to 739 MB | 511 MB | 538 to 592 MB |
+
+  - Left out of Servo: WebXR, WebGPU, developer tools and pages in processes of their own. The program is 12 MB smaller; memory
+    stays about the same. Bluetooth and gamepads were never in. WebGL stays: Google Maps needs it.
+  - The view of all tabs shows a small picture of each, taken in turns every 100 ms. It is no longer live video.
+  - Four tabs with moving pages: about 49 frames a second in each (61 before), with less than half the processor time.
+  - Tested: 32 clicks in four tabs at once, hidden and in the window, each in the middle of its button, also after scrolling;
+    typing; switching tabs; a flow with parallel lanes and a picture of each step, each showing its own tab; the sign-in pages
+    of Google and GitHub, Google Maps, Wikipedia. Microsoft's sign-in address answers 403, before this change as well.
+  - Not tested: clicks inside frames of other sites in a tab nobody sees, signing in for real, Windows, and what is still held
+    after closing all tabs.

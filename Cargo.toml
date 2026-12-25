@@ -14,7 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 # The engine. Pinned: Servo's embedding API still changes between releases.
-servo = { version = "=0.9.0", features = ["default_web_features"] }
+# Left out of its usual set: virtual reality, WebGPU, developer tools and running pages in processes of their own. Sites
+# ask before they use the first two, and 9Flow has no use for the others. WebGL stays, for maps.
+servo = { version = "=0.9.0", default-features = false, features = ["aws-lc-rs", "brotli-compression-stream", "bundled", "clipboard", "geolocation", "harfrust", "js_jit", "subtlecrypto", "webgl"] }
 winit = "0.30.13"
 euclid = "0.22"
 url = "2.5"
@@ -64,6 +66,10 @@ anthropic = { version = "0.5", features = ["test-util"] }
 servo-allocator = { version = "=0.9.0", features = ["use-jemalloc"] }
 # To tell it to give free memory back after each page. Already part of the build through the line above.
 tikv-jemalloc-sys = "0.6"
+
+[patch.crates-io]
+# Servo's painter with 9Flow's changes, marked "9Flow:" there: all tabs share one, and only the one in view is drawn.
+servo-paint = { path = "vendor/servo-paint" }
 
 [profile.release]
 strip = true

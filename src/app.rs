@@ -48,6 +48,7 @@ use crate::profile::{self, Profile};
 use crate::proof::Proof;
 use crate::replay;
 use crate::schedule;
+use crate::screen::{self, Screen};
 use crate::send_ui;
 use crate::sends;
 use crate::settings::{self, Settings};
@@ -178,6 +179,7 @@ struct Browser {
     runs: u64,
     pace: Rc<Pace>,
     list_check: Instant,
+    screen: Rc<Screen>,
     page_size: PhysicalSize<u32>,
     /// The active page, in points; `None` while the grid shows.
     page: Option<egui::Rect>,
@@ -411,8 +413,13 @@ impl ApplicationHandler<AppEvent> for App {
         if busy {
             b.window.request_redraw();
         }
+        let all = b.all_tabs_show() && !b.tabs.is_empty();
+        if all && now >= b.drawn + screen::TURN {
+            b.window.request_redraw();
+        }
         event_loop.set_control_flow(match (&b.shots, busy) {
             (_, true) => ControlFlow::WaitUntil(now + FRAME),
+            (None, _) if all => ControlFlow::WaitUntil(now + screen::TURN),
             (Some(shots), _) => {
                 if now >= shots.next {
                     b.window.request_redraw();
@@ -583,7 +590,7 @@ impl Browser {
             tabs: vec![],
             egui,
             servo,
-            context,
+            context: context.clone(),
             inbox,
             shell,
             next_id: 1,
@@ -596,6 +603,7 @@ impl Browser {
             drawn: Instant::now(),
             #[cfg(target_os = "macos")]
             background,
+            screen: Rc::new(Screen::new(context.clone(), window.inner_size())),
             page_size: window.inner_size(),
             window,
             page: None,
@@ -645,16 +653,14 @@ impl Browser {
     }
 
     fn add_tab(&mut self, builder: impl FnOnce(Rc<dyn RenderingContext>) -> WebViewBuilder) -> u64 {
-        // Each tab draws into its own buffer, so agents in background tabs keep rendering.
-        let ctx = Rc::new(self.context.offscreen_context(self.page_size));
-        let webview = builder(ctx.clone())
+        let webview = builder(self.screen.context())
             .delegate(self.inbox.clone())
             .hidpi_scale_factor(Scale::new(self.window.scale_factor() as f32))
             .build();
         webview.show();
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab::new(id, webview, ctx, self.pace.clone()));
+        self.tabs.push(Tab::new(id, webview, self.screen.clone(), self.pace.clone()));
         self.select(id);
         id
     }
@@ -894,14 +900,39 @@ impl Browser {
         }
     }
 
+    fn all_tabs_show(&self) -> bool {
+        self.shell.grid && !self.shell.editing_flow && self.hidden_since.is_none()
+    }
+
+    /// Lets the engine draw. Pages in other tabs count on it too: their animations go on with each picture drawn.
+    fn paint_pages(&mut self) {
+        let changed = !self.inbox.repaint.take().is_empty();
+        if self.all_tabs_show() {
+            // Those without a picture first, then the oldest one.
+            let next = self.tabs.iter_mut().min_by_key(|t| t.small.as_ref().map(|(_, at)| *at));
+            if let Some(tab) = next
+                && self.screen.turn()
+            {
+                let old = tab.small.take().map(|(picture, _)| picture);
+                tab.small = Some((self.screen.small(&tab.webview, 2, old), Instant::now()));
+            } else if let Some(tab) = self.tabs.iter().find(|t| changed && self.screen.holds(&t.webview)) {
+                self.screen.paint(&tab.webview);
+            }
+            return;
+        }
+        // What the screen holds may be out of date after the view of all tabs.
+        let changed = self.tabs.iter_mut().fold(changed, |changed, t| t.small.take().is_some() || changed);
+        let Some(tab) = self.active().or(self.tabs.first()) else { return };
+        if changed || !self.screen.holds(&tab.webview) {
+            self.screen.paint(&tab.webview);
+        }
+    }
+
     /// What drawing does otherwise. macOS does not ask for that while the window cannot be seen, and pages would stand
     /// still.
     fn keep_going(&mut self) {
         if self.hidden_since.is_some() || self.drawn.elapsed() > Duration::from_millis(100) {
-            let repaint = self.inbox.repaint.take();
-            for webview in repaint {
-                webview.paint();
-            }
+            self.paint_pages();
         }
         #[cfg(target_os = "macos")]
         if let Some(background) = &mut self.background {
@@ -1567,10 +1598,7 @@ impl Browser {
 
     fn draw(&mut self) {
         self.drawn = Instant::now();
-        let repaint = self.inbox.repaint.take();
-        for webview in repaint {
-            webview.paint();
-        }
+        self.paint_pages();
         if self.context.make_current().is_err() {
             eprintln!("graphics context lost; frame skipped");
             return;
@@ -1585,7 +1613,7 @@ impl Browser {
             }
         }
         for tab in &self.tabs {
-            if tab.ctx.size() != self.page_size {
+            if self.screen.size() != self.page_size {
                 tab.webview.resize(self.page_size);
             }
         }

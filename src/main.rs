@@ -57,6 +57,7 @@ mod profile;
 mod proof;
 mod replay;
 mod schedule;
+mod screen;
 mod send_ui;
 mod sends;
 mod settings;

@@ -111,4 +111,4 @@ When collecting data about people or companies, follow each site's terms and the
 
 ## License
 
-Released under the [MIT License](LICENSE). Servo is a separate project under the [MPL 2.0](https://github.com/servo/servo/blob/main/LICENSE).
+Released under the [MIT License](LICENSE). Servo is a separate project under the [MPL 2.0](https://github.com/servo/servo/blob/main/LICENSE). The part of it that 9Flow changes, with those changes, is in [vendor/servo-paint](vendor/servo-paint) under the same license.

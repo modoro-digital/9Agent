@@ -8,7 +8,7 @@ use egui::{
     Color32, CornerRadius, Frame, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
     Vec2,
 };
-use servo::{LoadStatus, RenderingContext};
+use servo::LoadStatus;
 
 use crate::agent::Provider;
 use crate::approvals::Approvals;
@@ -160,7 +160,7 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
     chat::draw(ui, shell, tabs, area);
     if !shell.grid {
         if let Some((ix, tab)) = tabs.iter().enumerate().find(|(_, t)| t.id == shell.active) {
-            page(ui, tab, ix, area);
+            page(ui, tab, ix, area, false);
         }
         return Some(area);
     }
@@ -181,7 +181,7 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
             egui::FontId::proportional(13.),
             TEXT,
         );
-        page(ui, tab, ix, rect);
+        page(ui, tab, ix, rect, true);
         ui.painter().rect_stroke(rect, 0., Stroke::new(2.0_f32, AGENTS[ix % AGENTS.len()]), egui::StrokeKind::Outside);
         if ui.interact(rect, ui.id().with(tab.id), Sense::click()).clicked() {
             shell.cmds.push(Cmd::Select(tab.id));
@@ -717,8 +717,9 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     });
 }
 
-fn page(ui: &Ui, tab: &Tab, ix: usize, rect: Rect) {
-    if let Some(blit) = tab.ctx.render_to_parent_callback() {
+fn page(ui: &Ui, tab: &Tab, ix: usize, rect: Rect, small: bool) {
+    let page = tab.screen.context();
+    if let Some(blit) = if small { tab.small.as_ref().map(|(c, _)| c) } else { Some(&*page) }.and_then(|c| c.render_to_parent_callback()) {
         ui.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
@@ -737,7 +738,7 @@ fn page(ui: &Ui, tab: &Tab, ix: usize, rect: Rect) {
     if matches!(agent.state, State::Done(_) | State::Failed(_) | State::Stopped) {
         return;
     }
-    let size = tab.ctx.size();
+    let size = tab.screen.size();
     let at = rect.min
         + Vec2::new(tab.cursor.x / size.width as f32 * rect.width(), tab.cursor.y / size.height as f32 * rect.height());
     cursor(ui, at, AGENTS[ix % AGENTS.len()], &agent.name, tab.clicked.map(|t| t.elapsed().as_secs_f32() / 0.6));
