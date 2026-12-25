@@ -67,14 +67,15 @@ pub fn load(home: &Path) -> Vec<Run> {
 }
 
 /// Forgets the runs that began before `day`, and says whether there were any. Of each flow the last run that worked stays,
-/// and the last with a report: schedules and "only what changed" build on them.
+/// and the last with a report: schedules and "only what changed" build on them. So does the last run of each agent, or an
+/// older one that worked would pass for the newest after a failure.
 pub fn forget(home: &Path, day: DateTime<Local>) -> Result<bool, String> {
     let wrong = |e: std::io::Error| format!("{FILE}: {e}");
     let text = match std::fs::read_to_string(home.join(FILE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         text => text.map_err(wrong)?,
     };
-    let (mut good, mut told) = (HashSet::new(), HashSet::new());
+    let (mut last, mut good, mut told) = (HashSet::new(), HashSet::new(), HashSet::new());
     let mut kept: Vec<_> = text.lines().rev().collect();
     let before = kept.len();
     kept.retain(|line| {
@@ -82,7 +83,8 @@ pub fn forget(home: &Path, day: DateTime<Local>) -> Result<bool, String> {
         let Ok(run) = serde_json::from_str::<Run>(line) else { return true };
         let last_good = run.error.is_none() && good.insert(run.flow.clone());
         let last_told = run.report.is_some() && told.insert(run.flow.clone());
-        last_good || last_told || run.started >= day
+        let newest = last.insert((run.flow.clone(), run.agent.clone()));
+        newest || last_good || last_told || run.started >= day
     });
     if kept.len() == before {
         return Ok(false);
@@ -161,7 +163,9 @@ mod tests {
         let text = [
             line("a", 90, "null", "\"r.md\""),
             line("a", 80, "null", "null"),
+            line("b", 75, "\"gone\"", "null"),
             line("a", 70, "\"gone\"", "null"),
+            line("b", 65, "null", "null"),
             line("b", 60, "\"gone\"", "null"),
             "{\"from\":\"a newer version\"}\n".into(),
             line("a", 2, "\"gone\"", "null"),
@@ -169,7 +173,7 @@ mod tests {
         std::fs::write(home.join(FILE), text.concat()).unwrap();
         let day = now - chrono::TimeDelta::days(30);
         assert!(forget(&home, day).unwrap());
-        assert_eq!(load(&home).iter().map(|r| r.seconds).collect::<Vec<_>>(), [90, 80, 2]);
+        assert_eq!(load(&home).iter().map(|r| r.seconds).collect::<Vec<_>>(), [90, 80, 65, 60, 2]);
         assert!(std::fs::read_to_string(home.join(FILE)).unwrap().contains("newer version"));
         assert!(!forget(&home, day).unwrap());
         std::fs::remove_dir_all(home).unwrap();
