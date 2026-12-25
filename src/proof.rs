@@ -54,6 +54,24 @@ impl Proof {
     }
 }
 
+/// Deletes the pictures of runs that ended before `day`.
+pub fn forget(home: &Path, day: std::time::SystemTime) -> Result<(), String> {
+    let wrong = |e: std::io::Error| format!("Could not delete old pictures: {e}");
+    let all = match std::fs::read_dir(home.join(DIR)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        all => all.map_err(wrong)?,
+    };
+    for entry in all {
+        let entry = entry.map_err(wrong)?;
+        // Of the entry itself: what a link leads to is not 9Flow's.
+        let about = entry.metadata().map_err(wrong)?;
+        if about.is_dir() && about.modified().map_err(wrong)? < day {
+            std::fs::remove_dir_all(entry.path()).map_err(wrong)?;
+        }
+    }
+    Ok(())
+}
+
 fn page(flow: &str, began: &str, rows: &[Row], end: &Result<(), String>) -> String {
     let (flow, bad) = (safe(flow), rows.iter().filter(|r| r.problem.is_some()).count());
     let end = match end {

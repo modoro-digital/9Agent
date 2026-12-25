@@ -298,3 +298,25 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
   - Not tested by clicks: macOS's own windows for choosing files, and the Keychain question after an update.
   - Known: 9Flow has no signature of a registered developer yet, so macOS asks for the Keychain again after each new build.
   - Memory: the same five pages 531 MB, Chrome 541 MB in this run, in which BBC News had not finished loading in Chrome.
+- 2026-12-25: New look, because the owner found that the window did not look like a browser. Tabs are in the title bar beside
+  macOS's buttons, bots are where other browsers have the person's picture, flows open at the right only on demand, and a new
+  tab is a page of 9Flow's own (`src/look.rs`, `src/bar.rs`, `src/home.rs`, `src/title_bar.rs`). Light and dark follow the system.
+  - Fixed on the way: a tab showed parts of the window on black until its page was drawn; an address half typed was lost when
+    another app came to the front.
+  - Websites stay light. The engine gives pages that name no colors white text in dark, but leaves their floor white.
+  - Tested in the running window with simulated clicks and typing, in light and dark: new tab, search, address, closing tabs,
+    bot menu, flows, settings, chat, flow editor, all tabs, a flow that waits. macOS's three buttons are in the row of tabs, and
+    clicks on tabs reach 9Flow.
+  - Not tested: moving the window with a real mouse, full screen, and Windows.
+  - Memory: the same five pages 521 MB, Chrome 537 MB. BBC News did not load in either.
+  - Review after it: the address leaves out a name before the site, which could pass for the site; a list says beside the run
+    button who else made a flow; a website's icon larger than 512 pixels is not used. As before, agents are told apart only by
+    the name they give.
+- 2026-12-25: History of runs, as the owner approved (`src/history_ui.rs`, `src/history.rs`). Each run now keeps its steps, and a
+  run the person stops is written down too. Runs and pictures older than 30 days are deleted at the start and once a day; the
+  last run of a flow that worked and the last with a report stay, because schedules and "only what changed" need them. Outside
+  agents do not get the steps.
+  - Tested in the running window, in light and dark: a run that worked, one that failed, one that was stopped, pictures, only
+    problems, run again, and an old run with its pictures being deleted.
+  - Known: runs from before have no steps, a run cut off by quitting 9Flow is not written down, and flows without steps, such
+    as the sample with three scripted agents, show none.

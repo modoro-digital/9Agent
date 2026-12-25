@@ -1,14 +1,16 @@
-//! The bots in the panel on the right: choose, make, name and remove them, and give a flow to one.
+//! The bot in the panel beside the page: name it, save it to a file or remove it, and give a flow to it. Choosing one is in
+//! `bar.rs`.
 
 use std::path::{Path, PathBuf};
 
-use egui::{Color32, RichText, Stroke, TextEdit, Ui};
+use egui::{Color32, RichText, Ui};
 
 use crate::bot_file::{self, PASSWORD_MIN};
 use crate::bots::{self, Bots};
+use crate::look;
+use crate::look::AGENTS;
 use crate::share;
 use crate::share_ui::{describe, note, small};
-use crate::ui::{AGENTS, BG, MUTED, RAISED, WARN};
 
 pub enum Cmd {
     Choose(String),
@@ -74,26 +76,6 @@ pub fn color(bots: &Bots, id: &str) -> Color32 {
 }
 
 pub fn section(ui: &mut Ui, bots: &Bots, chosen: &str, form: &mut Form, cmds: &mut Vec<Cmd>) {
-    ui.label(RichText::new("Bots").strong());
-    ui.horizontal_wrapped(|ui| {
-        for bot in &bots.all {
-            let on = bot.id == chosen;
-            let edge = Stroke::new(1.5_f32, color(bots, &bot.id));
-            let button = egui::Button::new(&bot.name).fill(if on { RAISED } else { BG }).stroke(edge);
-            if ui.add(button).clicked() && !on {
-                *form = Form::default();
-                cmds.push(Cmd::Choose(bot.id.clone()));
-            }
-        }
-        let about = "Another bot has sign-ins of its own, for another account or another job";
-        if ui.button("New bot").on_hover_text(about).clicked() {
-            cmds.push(Cmd::Add);
-        }
-        #[cfg(target_os = "macos")]
-        if ui.button("Add a bot from a file").clicked() {
-            cmds.push(Cmd::ChooseFile);
-        }
-    });
     if take(ui, form, cmds) {
         return;
     }
@@ -101,7 +83,7 @@ pub fn section(ui: &mut Ui, bots: &Bots, chosen: &str, form: &mut Form, cmds: &m
     if let Some((_, name)) = form.naming.as_mut().filter(|(id, _)| *id == bot.id) {
         let mut done = false;
         ui.horizontal(|ui| {
-            let field = ui.add(TextEdit::singleline(name).hint_text("Name").desired_width(160.));
+            let field = ui.add(look::entry(name).hint_text("Name").desired_width(160.));
             if std::mem::take(&mut form.focus) {
                 field.request_focus();
             }
@@ -113,7 +95,7 @@ pub fn section(ui: &mut Ui, bots: &Bots, chosen: &str, form: &mut Form, cmds: &m
         }
     } else if form.removing.as_ref() == Some(&bot.id) {
         ui.colored_label(
-            WARN,
+            look::warn(),
             format!("Remove \"{}\"? Its sign-ins are deleted and cannot be brought back.", bot.name),
         );
         ui.horizontal(|ui| {
@@ -145,7 +127,7 @@ pub fn section(ui: &mut Ui, bots: &Bots, chosen: &str, form: &mut Form, cmds: &m
     note(ui, form.note.as_ref());
     if bots.all.len() > 1 {
         let about = "Its tabs and flows use only its own sign-ins.";
-        ui.label(RichText::new(about).size(12.).color(MUTED));
+        ui.label(RichText::new(about).size(12.).color(look::muted()));
     }
 }
 
@@ -157,11 +139,11 @@ fn save(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
         "For a backup or another computer: the flows of this bot, your answers in them and their schedules. Sign-ins, \
          approvals and places to send to stay here. Without the password nobody can open the file, not even you.",
     );
-    let field = ui.add(TextEdit::singleline(first).password(true).hint_text("Password"));
+    let field = ui.add(look::entry(first).password(true).hint_text("Password"));
     if std::mem::take(&mut form.focus) {
         field.request_focus();
     }
-    ui.add(TextEdit::singleline(second).password(true).hint_text("The same again"));
+    ui.add(look::entry(second).password(true).hint_text("The same again"));
     let problem = if first.chars().count() < PASSWORD_MIN {
         Some(format!("At least {PASSWORD_MIN} letters"))
     } else {
@@ -214,7 +196,7 @@ fn take(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) -> bool {
     }
     let Some((path, password)) = &mut form.opening else { return false };
     ui.label(format!("Password for {}", path.file_name().unwrap_or_default().to_string_lossy()));
-    let field = ui.add(TextEdit::singleline(password).password(true).hint_text("Password"));
+    let field = ui.add(look::entry(password).password(true).hint_text("Password"));
     if std::mem::take(&mut form.focus) {
         field.request_focus();
     }

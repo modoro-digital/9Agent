@@ -11,9 +11,10 @@ use egui::{
 
 use crate::editor;
 use crate::flow::{Flow, Kind};
+use crate::look::{self, Icon, icon_button};
 use crate::tab::{State, Tab};
 use crate::teach::{Line, Status, Taught, Teach};
-use crate::ui::{BG, BLUE, Cmd, GOOD, MUTED, PANEL, RAISED, Shell, TEXT, VIOLET, WARN, approval, short};
+use crate::ui::{Cmd, Shell, approval, short};
 
 const BUBBLE: f32 = 60.;
 const EDGE: f32 = 14.;
@@ -48,6 +49,11 @@ impl Chat {
         self.held.is_some() || self.covers.iter().any(|r| r.contains(at))
     }
 
+    /// Opens where the person can say what a new flow should do.
+    pub fn teach(&mut self) {
+        (self.open, self.focus) = (true, true);
+    }
+
     /// Folds away while the agent works, so the page can be seen.
     pub fn make_room(&mut self) {
         if !self.full {
@@ -69,7 +75,7 @@ pub fn draw(ui: &Ui, shell: &mut Shell, tabs: &[Tab], area: Rect) {
 }
 
 /// Read once and then kept by egui.
-fn logo(ctx: &egui::Context) -> egui::TextureHandle {
+pub fn logo(ctx: &egui::Context) -> egui::TextureHandle {
     let id = Id::new("logo");
     if let Some(logo) = ctx.data(|d| d.get_temp(id)) {
         return logo;
@@ -127,7 +133,7 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
                 ui.ctx().request_repaint();
             }
             if waits {
-                p.circle(rect.right_top() + Vec2::new(-9., 9.), 8., WARN, Stroke::new(3.0_f32, Color32::WHITE));
+                p.circle(rect.right_top() + Vec2::new(-9., 9.), 8., look::warn(), Stroke::new(3.0_f32, Color32::WHITE));
             }
             response.on_hover_text("Chat with 9Flow. Drag to move.")
         })
@@ -163,7 +169,7 @@ fn bubble(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
     };
     let says = Area::new(id.with("says")).order(Order::Foreground).pivot(pivot).fixed_pos(at).show(ctx, |ui| {
         let button = egui::Button::new(RichText::new(text).color(Color32::WHITE))
-            .fill(PANEL)
+            .fill(look::panel())
             .corner_radius(12)
             .wrap_mode(egui::TextWrapMode::Extend);
         ui.add(button.min_size(Vec2::new(0., 38.)))
@@ -186,11 +192,15 @@ fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
         let y = (bubble.bottom() - size.y).clamp(area.top() + EDGE, lowest);
         Rect::from_min_size(Pos2::new(x, y), size)
     };
-    let radius = CornerRadius::same(if chat.full { 0 } else { 18 });
+    let full = chat.full;
+    let radius = CornerRadius::same(if full { 0 } else { 18 });
     let layer = Area::new(ui.id().with("chat")).order(Order::Foreground).fixed_pos(rect.min).constrain(false);
     layer.show(ui.ctx(), |ui| {
         let (whole, _) = ui.allocate_exact_size(rect.size(), Sense::click());
-        ui.painter().rect(whole, radius, PANEL, Stroke::new(1.0_f32, VIOLET), egui::StrokeKind::Inside);
+        if !full {
+            ui.painter().add(look::SHADOW.as_shape(whole, radius));
+        }
+        ui.painter().rect(whole, radius, look::panel(), Stroke::new(1.0_f32, look::line()), egui::StrokeKind::Inside);
         let column = whole.width().min(COLUMN);
         let inner = Rect::from_center_size(whole.center(), Vec2::new(column, whole.height())).shrink(12.);
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
@@ -205,9 +215,9 @@ fn window(ui: &Ui, shell: &mut Shell, working: Option<&Tab>, area: Rect) {
 
 fn head(ui: &mut Ui, shell: &mut Shell) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("9Flow").size(17.).strong());
+        ui.label(look::title("9Flow", 16.));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Hide").on_hover_text("Fold into a bubble").clicked() {
+            if icon_button(ui, Icon::Close, 26., false, "Fold into a bubble").clicked() {
                 shell.chat.open = false;
                 shell.chat.full = false;
             }
@@ -220,13 +230,14 @@ fn head(ui: &mut Ui, shell: &mut Shell) {
     if !teach.steps.is_empty() {
         ui.horizontal(|ui| {
             ui.label("Flow name");
-            ui.add(TextEdit::singleline(&mut teach.name).desired_width(f32::INFINITY));
+            ui.add(look::entry(&mut teach.name).desired_width(f32::INFINITY));
         });
     }
-    ui.separator();
+    ui.add_space(4.);
 }
 
 fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
+    ui.add_space(10.);
     let Shell { teach, flows, cmds, chat, .. } = shell;
     if teach.log.is_empty() {
         said(
@@ -241,12 +252,11 @@ fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
             Line::You(text) => {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     ui.set_max_width(ui.available_width() * 0.9);
-                    Frame::new().fill(Color32::from_rgb(36, 88, 196)).corner_radius(14).inner_margin(10).show(
-                        ui,
-                        |ui| {
-                            ui.with_layout(Layout::top_down(Align::Min), |ui| ui.label(text));
-                        },
-                    );
+                    Frame::new().fill(look::accent()).corner_radius(14).inner_margin(10).show(ui, |ui| {
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.label(RichText::new(text).color(Color32::WHITE))
+                        });
+                    });
                 });
             }
             Line::Step(id) => {
@@ -275,32 +285,32 @@ fn log(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     let Some(tab) = working else { return };
     match tab.agent.as_ref().map(|a| &a.state) {
         Some(State::NeedsPerson(what)) => {
-            ui.colored_label(WARN, what);
+            ui.colored_label(look::warn(), what);
             if ui.button("Continue").clicked() {
                 cmds.push(Cmd::Answer(tab.id, true));
             }
         }
         Some(State::Approval(what)) => {
-            ui.colored_label(WARN, what);
+            ui.colored_label(look::warn(), what);
             approval(ui, tab, cmds);
         }
-        _ => drop(ui.colored_label(MUTED, "Working on the page")),
+        _ => drop(ui.colored_label(look::muted(), "Working on the page")),
     }
 }
 
 fn said(ui: &mut Ui, text: &str) {
-    Frame::new().fill(RAISED).corner_radius(14).inner_margin(10).show(ui, |ui| ui.label(text));
+    Frame::new().fill(look::raised()).corner_radius(14).inner_margin(10).show(ui, |ui| ui.label(text));
 }
 
 /// Returns `true` for Fix and `false` for Remove.
 fn step(ui: &mut Ui, ix: usize, taught: &Taught, fixing: bool, busy: bool) -> Option<bool> {
     let edge = match taught.status {
-        _ if fixing => WARN,
-        Status::Now => BLUE,
-        Status::Done => GOOD,
-        Status::Waiting => MUTED,
+        _ if fixing => look::warn(),
+        Status::Now => look::sky(),
+        Status::Done => look::good(),
+        Status::Waiting => look::muted(),
     };
-    let frame = Frame::new().fill(BG).corner_radius(14).inner_margin(10).stroke(Stroke::new(1.5_f32, edge));
+    let frame = Frame::new().fill(look::field()).corner_radius(14).inner_margin(10).stroke(Stroke::new(1.5_f32, edge));
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(format!("{}. {}", ix + 1, taught.step.name)).strong());
@@ -311,9 +321,9 @@ fn step(ui: &mut Ui, ix: usize, taught: &Taught, fixing: bool, busy: bool) -> Op
             _ if taught.step.choose.is_some() => "Chosen by a rule on every run, without AI if the page allows it",
             _ => "The AI decides on every run",
         };
-        ui.label(RichText::new(how).size(12.).color(MUTED));
+        ui.label(RichText::new(how).size(12.).color(look::muted()));
         if !taught.step.notes.is_empty() {
-            ui.colored_label(WARN, format!("Remembered: {}", taught.step.notes));
+            ui.colored_label(look::warn(), format!("Remembered: {}", taught.step.notes));
         }
         if busy {
             return None;
@@ -349,7 +359,7 @@ fn saved_flows(ui: &mut Ui, flows: &[(PathBuf, Result<Flow, String>)], cmds: &mu
         });
     }
     if !any {
-        ui.colored_label(MUTED, "You have no saved flows yet.");
+        ui.colored_label(look::muted(), "You have no saved flows yet.");
     }
 }
 
@@ -359,7 +369,7 @@ fn composer(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     let fixing = teach.fixing.and_then(|id| teach.index(id));
     if let Some(ix) = fixing {
         ui.horizontal(|ui| {
-            ui.colored_label(WARN, format!("Correcting step {}", ix + 1));
+            ui.colored_label(look::warn(), format!("Correcting step {}", ix + 1));
             if ui.small_button("Cancel").clicked() {
                 teach.fixing = None;
             }
@@ -367,7 +377,7 @@ fn composer(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     }
     let hint = match fixing {
         Some(_) => "What should be different?",
-        None if teach.steps.is_empty() => "Search for… Sort by… Collect… Save a report…",
+        None if teach.steps.is_empty() => "What should I do on this page?",
         None => "Add more steps, or say what is wrong",
     };
     let field = ui.add(
@@ -375,6 +385,7 @@ fn composer(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
             .hint_text(hint)
             .desired_rows(3)
             .desired_width(f32::INFINITY)
+            .margin(Margin::symmetric(12, 9))
             .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
     );
     if std::mem::take(&mut chat.focus) {
@@ -382,7 +393,8 @@ fn composer(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     }
     let enter = field.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
     let ready = working.is_none() && !chat.text.trim().is_empty();
-    let send = ui.add_enabled(ready, egui::Button::new(RichText::new("Send").color(TEXT)).fill(VIOLET));
+    let send =
+        ui.add_enabled(ready, egui::Button::new(RichText::new("Send").color(Color32::WHITE)).fill(look::accent()));
     if ready && (enter || send.clicked()) {
         cmds.push(Cmd::Say(std::mem::take(&mut chat.text).trim().to_owned()));
     }
@@ -392,7 +404,8 @@ fn composer(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
 fn suggestions(ui: &mut Ui, shell: &mut Shell, working: Option<&Tab>) {
     let Shell { teach, chat, cmds, .. } = shell;
     let mut offer = |text: &str| {
-        let button = egui::Button::new(text).fill(BG).stroke(Stroke::new(1.5_f32, VIOLET)).corner_radius(16);
+        let button =
+            egui::Button::new(text).fill(look::panel()).stroke(Stroke::new(1.0_f32, look::link())).corner_radius(16);
         ui.add(button).clicked()
     };
     if let Some(tab) = working {

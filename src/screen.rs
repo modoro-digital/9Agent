@@ -5,26 +5,34 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui_glow::glow::{self, HasContext as _};
 use servo::{OffscreenRenderingContext, RenderingContext, WebView, WebViewId, WindowRenderingContext};
 use winit::dpi::PhysicalSize;
 
+use crate::look;
+
 /// Between two small pictures.
 pub const TURN: Duration = Duration::from_millis(100);
+
+type Blit = Box<dyn Fn(&glow::Context, euclid::default::Rect<i32>) + Send + Sync>;
 
 pub struct Screen {
     window: Rc<WindowRenderingContext>,
     page: Rc<OffscreenRenderingContext>,
     holds: Cell<Option<WebViewId>>,
     next_turn: Cell<Instant>,
+    /// Copies the page into the window. Looked up while the window is painted, because the page may have got new memory
+    /// after the frame was laid out, and the old memory is gone then.
+    blit: Arc<Mutex<Option<Blit>>>,
 }
 
 impl Screen {
     pub fn new(window: Rc<WindowRenderingContext>, size: PhysicalSize<u32>) -> Self {
         let page = Rc::new(window.offscreen_context(size));
-        Self { window, page, holds: Cell::default(), next_turn: Cell::new(Instant::now()) }
+        Self { window, page, holds: Cell::default(), next_turn: Cell::new(Instant::now()), blit: Arc::default() }
     }
 
     /// For the engine.
@@ -32,13 +40,36 @@ impl Screen {
         self.page.clone()
     }
 
+    pub fn blit(&self) -> Arc<Mutex<Option<Blit>>> {
+        self.blit.clone()
+    }
+
+    /// Call it before the window is painted.
+    pub fn ready(&self) {
+        *self.blit.lock().unwrap_or_else(PoisonError::into_inner) = self.page.render_to_parent_callback();
+    }
+
     pub fn size(&self) -> PhysicalSize<u32> {
         self.page.size()
     }
 
     pub fn paint(&self, webview: &WebView) {
+        self.clear();
         webview.paint();
         self.holds.set(Some(webview.id()));
+    }
+
+    /// A page that has nothing to show yet draws nothing, and new graphics memory holds whatever was there before.
+    fn clear(&self) {
+        self.page.prepare_for_rendering();
+        let gl = self.window.glow_gl_api();
+        let [r, g, b, _] = look::panel().to_normalized_gamma_f32();
+        // SAFETY: plain calls on the window's own graphics, made current by the line above.
+        unsafe {
+            gl.disable(glow::SCISSOR_TEST);
+            gl.clear_color(r, g, b, 1.);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
     }
 
     pub fn holds(&self, webview: &WebView) -> bool {

@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use egui::{RichText, TextEdit, Ui};
+use egui::{RichText, Ui};
 
 use crate::composio::{Account, Call, News, Tool};
 use crate::flow::{Flow, Kind};
+use crate::look;
 use crate::sends::Place;
-use crate::ui::{GOOD, MUTED, WARN};
 
 pub enum Cmd {
     /// To the end of the flow's file, or for the step that is named already.
@@ -122,7 +122,7 @@ pub fn section(ui: &mut Ui, path: &Path, flow: &Flow, form: &mut Form, cmds: &mu
         for step in sends {
             match &step.place {
                 Some(place) => drop(ui.label(place.words())),
-                None => drop(ui.colored_label(WARN, format!("{}: choose where", step.name))),
+                None => drop(ui.colored_label(look::warn(), format!("{}: choose where", step.name))),
             }
             ui.horizontal(|ui| {
                 if ui.small_button("Change").clicked() {
@@ -179,8 +179,8 @@ fn fill_in(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
         }
     });
     match &form.note {
-        Some(Ok(note)) => drop(ui.colored_label(GOOD, note)),
-        Some(Err(e)) => drop(ui.colored_label(WARN, e)),
+        Some(Ok(note)) => drop(ui.colored_label(look::good(), note)),
+        Some(Err(e)) => drop(ui.colored_label(look::warn(), e)),
         None => {}
     }
 }
@@ -194,7 +194,7 @@ fn app(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
     if form.accounts.is_empty() {
         #[cfg(target_os = "macos")]
         {
-            let field = TextEdit::singleline(&mut form.key).password(true).hint_text("Composio API key");
+            let field = look::entry(&mut form.key).password(true).hint_text("Composio API key");
             ui.add(field.desired_width(f32::INFINITY));
         }
         ui.horizontal(|ui| {
@@ -223,7 +223,7 @@ fn app(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
         form.tools.clear();
     }
     ui.horizontal(|ui| {
-        ui.add(TextEdit::singleline(&mut form.search).hint_text("send message").desired_width(130.));
+        ui.add(look::entry(&mut form.search).hint_text("send message").desired_width(130.));
         if ui.button("Find actions").clicked() {
             let words = form.search.trim();
             let search = if words.is_empty() { "send message" } else { words }.to_owned();
@@ -263,9 +263,9 @@ fn app(ui: &mut Ui, form: &mut Form, cmds: &mut Vec<Cmd>) {
 }
 
 fn wide(ui: &mut Ui, text: &mut String, hint: &str) {
-    ui.add(TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY));
+    ui.add(look::entry(text).hint_text(hint).desired_width(f32::INFINITY));
 }
 
 fn small(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.).color(MUTED));
+    ui.label(RichText::new(text).size(12.).color(look::muted()));
 }

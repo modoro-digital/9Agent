@@ -33,6 +33,7 @@ use crate::agent::{self, Action, Brain, End, Job, Kit, Msg, Provider};
 use crate::approvals;
 #[cfg(target_os = "macos")]
 use crate::background::Background;
+use crate::bar;
 use crate::blocklist::{self, Blocklist};
 use crate::bot_file;
 use crate::bots::{self, Seat};
@@ -45,10 +46,11 @@ use crate::flow::{self, Flow};
 use crate::guard;
 use crate::history;
 use crate::limits::{self, Limits};
+use crate::look;
 use crate::memory;
 use crate::pace::Pace;
 use crate::profile::{self, Profile};
-use crate::proof::Proof;
+use crate::proof::{self, Proof};
 use crate::replay;
 use crate::schedule;
 use crate::screen::{self, Screen};
@@ -62,7 +64,8 @@ use crate::teach::{self, Lesson, Teach};
 use crate::ui::{self, Cmd, Shell};
 use crate::{AppEvent, Start, Waker};
 
-const HOME: &str = "https://duckduckgo.com/";
+/// Drawn by 9Flow itself, see `home.rs`.
+const HOME: &str = "about:blank";
 const MODEL: &str = "claude-opus-5-6";
 /// Each tab holds a page and its picture in memory.
 const TABS_MAX: usize = 12;
@@ -82,6 +85,8 @@ struct Inbox {
     /// With the limits of the agent whose tab asked, if any.
     popups: RefCell<Vec<(WebViewId, CreateNewWebViewRequest, Option<limits::Shared>)>>,
     crashed: RefCell<Vec<WebView>>,
+    /// Those with a new picture for their tab, or none any more.
+    icons: RefCell<Vec<WebView>>,
     /// Tabs worked by agents, with the limits of each.
     agents: RefCell<HashMap<WebViewId, limits::Shared>>,
     opened: guard::Opened,
@@ -110,6 +115,9 @@ impl WebViewDelegate for Inbox {
         if status == LoadStatus::Complete {
             self.tidy.soon();
         }
+    }
+    fn notify_favicon_changed(&self, webview: WebView) {
+        self.icons.borrow_mut().push(webview);
     }
     fn notify_new_frame_ready(&self, webview: WebView) {
         self.repaint.borrow_mut().push(webview);
@@ -180,6 +188,8 @@ struct Browser {
     inbox: Rc<Inbox>,
     shell: Shell,
     next_id: u64,
+    /// The day old runs were last deleted.
+    forgot: Option<chrono::NaiveDate>,
     /// Runs started so far.
     runs: u64,
     pace: Rc<Pace>,
@@ -191,6 +201,8 @@ struct Browser {
     /// Keys go to the page instead of the toolbar.
     page_focused: bool,
     mouse: DevicePoint,
+    /// When the person last took hold of the window by its strip of tabs.
+    gripped: Option<Instant>,
     modifiers: Modifiers,
     shots: Option<Shots>,
     /// Since when there is no window to see.
@@ -236,6 +248,7 @@ impl ApplicationHandler<AppEvent> for App {
             Start::Background => {}
             Start::Home => browser.open_home(),
         }
+        browser.forget_runs();
         self.browser = Some(browser);
     }
 
@@ -374,6 +387,12 @@ impl ApplicationHandler<AppEvent> for App {
                         b.reload();
                     }
                     Msg::Picture { file, reply } => tab.picture(file, reply),
+                    Msg::Step(step) => {
+                        let whole = tab.agent.as_ref().and_then(|a| a.lane_of).unwrap_or(id);
+                        if let Some(agent) = b.tab(whole).and_then(|t| t.agent.as_mut()) {
+                            agent.steps.push(step);
+                        }
+                    }
                     Msg::Lane { name, url, reply } => drop(reply.send(b.open_lane(id, name, url))),
                     Msg::Used(used) => {
                         // What a flow costs is written down with the tab that began it.
@@ -465,6 +484,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             WindowEvent::DroppedFile(path) if path.extension().is_some_and(|e| e == bot_file::EXTENSION) => {
                 b.shell.bot_form.open(path);
+                b.shell.side = Some(ui::Side::Bot);
                 b.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
@@ -503,14 +523,18 @@ fn unlock(main: &Path, home: &Path) -> Result<usize, String> {
 impl Browser {
     fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, runtime: &Handle, start: &Start) -> Self {
         let hidden = matches!(start, Start::Background);
-        let window = event_loop
-            .create_window(
-                Window::default_attributes()
-                    .with_title("9Flow")
-                    .with_inner_size(LogicalSize::new(1440., 900.))
-                    .with_visible(!hidden),
-            )
-            .expect("could not open a window");
+        let attributes = Window::default_attributes()
+            .with_title("9Flow")
+            .with_inner_size(LogicalSize::new(1440., 900.))
+            .with_min_inner_size(LogicalSize::new(760., 480.))
+            .with_visible(!hidden);
+        // The tabs take the place of the title.
+        #[cfg(target_os = "macos")]
+        let attributes = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
+        };
+        let window = event_loop.create_window(attributes).expect("could not open a window");
         window.set_ime_allowed(true);
         let context = Rc::new(
             WindowRenderingContext::new(
@@ -522,7 +546,7 @@ impl Browser {
         );
         context.make_current().expect("could not use graphics");
         let egui = EguiGlow::new(event_loop, context.glow_gl_api(), None, None, false);
-        ui::style(&egui.egui_ctx);
+        look::start(&egui.egui_ctx);
         let inbox = Rc::<Inbox>::default();
         let mut preferences = Preferences::default();
         // A proxy from the environment may be the only way out, for example at work. It stays in charge then.
@@ -608,10 +632,16 @@ impl Browser {
         let opts = servo::Opts { config_dir: profile.as_ref().map(|p| p.dir.clone()), ..Default::default() };
         let servo = ServoBuilder::default().opts(opts).preferences(preferences).event_loop_waker(waker).build();
         let shell = Shell {
+            side: None,
+            detail: None,
+            grip: Default::default(),
+            window_buttons: false,
+            home_text: String::new(),
             location: String::new(),
             editing: false,
             focus_location: false,
             grid: false,
+            history: None,
             active: 0,
             key: String::new(),
             key_note: String::new(),
@@ -649,6 +679,7 @@ impl Browser {
             inbox,
             shell,
             next_id: 1,
+            forgot: None,
             runs: 0,
             pace,
             list_check: Instant::now(),
@@ -665,6 +696,7 @@ impl Browser {
             page: None,
             page_focused: false,
             mouse: DevicePoint::zero(),
+            gripped: None,
             modifiers: Modifiers::empty(),
             shots,
             profile,
@@ -708,6 +740,13 @@ impl Browser {
                 self.end_run(id, State::Failed("The page crashed. Reload it, then run the flow again.".into()));
             }
         }
+        for webview in self.inbox.icons.take() {
+            let icon = webview.favicon().and_then(|image| icon(&self.egui.egui_ctx, &image));
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.webview == webview) {
+                tab.icon = icon;
+                self.window.request_redraw();
+            }
+        }
         if !self.inbox.repaint.borrow().is_empty() {
             self.window.request_redraw();
         }
@@ -725,7 +764,10 @@ impl Browser {
     fn open_home(&mut self) {
         let main = Seat { bot: bots::MAIN.into(), folder: None };
         let seat = self.seat(&self.shell.bot).unwrap_or(main);
-        self.open_tab(seat, Url::parse(HOME).expect("HOME is a valid address"));
+        let id = self.open_tab(seat, Url::parse(HOME).expect("HOME is a valid address"));
+        if let Some(tab) = self.tab(id) {
+            tab.home = true;
+        }
     }
 
     fn open_tab(&mut self, seat: Seat, url: Url) -> u64 {
@@ -794,6 +836,7 @@ impl Browser {
     fn select(&mut self, id: u64) {
         self.shell.active = id;
         self.shell.grid = false;
+        self.shell.history = None;
         if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
             self.shell.bot = tab.bot.clone();
         }
@@ -853,19 +896,7 @@ impl Browser {
             _ => ("Done".into(), None, None),
         };
         let lane = agent.lane_of.is_some();
-        let run = agent.flow_file.clone().filter(|_| !lane).map(|flow| history::Run {
-            flow: std::path::absolute(&flow).unwrap_or(flow),
-            agent: agent.name.clone(),
-            by: agent.by.clone(),
-            started: Local::now() - took,
-            seconds: took.as_secs(),
-            error,
-            report,
-            calls: agent.used.calls,
-            tokens_in: agent.used.input,
-            tokens_out: agent.used.output,
-            version: agent.version,
-        });
+        let run = agent.ended(error, report);
         tab.log(line);
         tab.log(cost);
         let worked = matches!(state, State::Done(_));
@@ -985,11 +1016,24 @@ impl Browser {
     }
 
     fn stop_flows(&mut self) {
-        for tab in &mut self.tabs {
-            if tab.agent.as_ref().is_some_and(|a| a.task.is_some() && !a.state.is_over()) {
-                tab.log("Stopped by you".into());
-                tab.stop(State::Stopped);
-            }
+        let works = |t: &&Tab| t.agent.as_ref().is_some_and(|a| a.task.is_some() && !a.state.is_over());
+        let all: Vec<_> = self.tabs.iter().filter(works).map(|t| t.id).collect();
+        for id in all {
+            self.stop_run(id);
+        }
+    }
+
+    /// The person ends what an agent does in this tab.
+    fn stop_run(&mut self, id: u64) {
+        let Some(tab) = self.tab(id) else { return };
+        let going = tab.agent.as_ref().filter(|a| !a.state.is_over());
+        let (works, run) = (going.is_some(), going.and_then(|a| a.ended(Some(history::STOPPED.into()), None)));
+        if works {
+            tab.log(history::STOPPED.into());
+        }
+        tab.stop(State::Stopped);
+        if let Some(run) = run {
+            self.write_down(run);
         }
     }
 
@@ -1110,6 +1154,7 @@ impl Browser {
             }
             share_ui::Cmd::Import(path) => share::import(&path).map(|flow| {
                 desk.arrived = Some(flow);
+                self.shell.side = Some(ui::Side::Flows);
                 None
             }),
             share_ui::Cmd::Add => {
@@ -1132,6 +1177,7 @@ impl Browser {
                 let id = bots::add(home)?;
                 self.shell.bots = bots::load(home);
                 self.shell.bot_form.name(&id, "");
+                self.shell.side = Some(ui::Side::Bot);
                 self.choose_bot(&id)
             }
             bots_ui::Cmd::Rename(id, name) => bots::rename(home, &id, &name),
@@ -1165,6 +1211,7 @@ impl Browser {
             }
             bots_ui::Cmd::Picked(path) => {
                 self.shell.bot_form.open(path);
+                self.shell.side = Some(ui::Side::Bot);
                 Ok(())
             }
             bots_ui::Cmd::Open(path, password) => {
@@ -1215,8 +1262,13 @@ impl Browser {
         match self.tabs.iter().rev().find(|t| t.bot == id).map(|t| t.id) {
             Some(tab) => self.select(tab),
             None => {
+                // An empty tab of the bot before is of no more use.
+                let empty = self.active().filter(|t| t.is_home()).map(|t| t.id);
                 self.shell.bot = id.to_owned();
                 self.open_home();
+                if let Some(empty) = empty {
+                    self.close(empty);
+                }
             }
         }
         Ok(())
@@ -1309,13 +1361,30 @@ impl Browser {
     }
 
     fn write_down(&mut self, run: history::Run) {
-        if run.by == SCHEDULE && run.error.is_some() {
+        if run.by == SCHEDULE && run.error.is_some() && !run.stopped() {
             notify("A scheduled flow did not work. Open 9Flow to see why.");
         }
         if let Err(e) = history::add(Path::new(""), &run) {
             self.shell.notice = Some(format!("The run was not written down: {e}"));
         }
         self.shell.runs.push(run);
+        self.forget_runs();
+    }
+
+    /// Once a day, and at the start.
+    fn forget_runs(&mut self) {
+        let (now, days) = (Local::now(), self.shell.settings.keep_runs());
+        // Another 9Flow may be at work in the same folder, and only one has the sign-ins.
+        if days == 0 || self.profile.is_none() || self.forgot.replace(now.date_naive()) == Some(now.date_naive()) {
+            return;
+        }
+        let day = now - chrono::TimeDelta::days(days.into());
+        let home = Path::new("");
+        match history::forget(home, day).and_then(|any| proof::forget(home, day.into()).map(|()| any)) {
+            Ok(true) => self.shell.runs = history::load(home),
+            Ok(false) => {}
+            Err(e) => self.shell.notice = Some(format!("Old runs were not deleted. {e}")),
+        }
     }
 
     /// Reads the list of ads and trackers, and gets a new one when it is time.
@@ -1407,6 +1476,7 @@ impl Browser {
                     tokens_in: 0,
                     tokens_out: 0,
                     version: 0,
+                    steps: vec![],
                 });
             }
         }
@@ -1668,14 +1738,14 @@ impl Browser {
     }
 
     fn close(&mut self, id: u64) {
-        if let Some(tab) = self.tab(id) {
-            tab.stop(State::Stopped);
-        }
+        self.stop_run(id);
+        let place = self.tabs.iter().position(|t| t.id == id).unwrap_or_default();
         self.tabs.retain(|t| t.id != id);
         self.inbox.tidy.soon();
-        match self.tabs.last().map(|t| t.id) {
+        // Its right neighbor comes to the front, as in other browsers.
+        match self.tabs.get(place).or(self.tabs.last()).map(|t| t.id) {
             None => self.open_home(),
-            Some(last) if self.shell.active == id => self.select(last),
+            Some(next) if self.shell.active == id => self.select(next),
             _ => {}
         }
     }
@@ -1685,6 +1755,7 @@ impl Browser {
             Cmd::Edit(cmd) => self.edit(cmd, runtime, proxy),
             Cmd::Go(text) => {
                 let url = address(&text);
+                self.shell.history = None;
                 self.inbox.opened.add(&url);
                 if let Some(tab) = self.active() {
                     tab.webview.load(url);
@@ -1796,10 +1867,7 @@ impl Browser {
             }
             Cmd::Stop(id) => {
                 let whole = self.tab(id).and_then(|t| t.agent.as_ref()).and_then(|a| a.lane_of);
-                if let Some(tab) = self.tab(whole.unwrap_or(id)) {
-                    tab.log("Stopped by you".into());
-                    tab.stop(State::Stopped);
-                }
+                self.stop_run(whole.unwrap_or(id));
             }
             Cmd::OpenReport(path) => {
                 let opener = if cfg!(target_os = "macos") { "open" } else { "explorer" };
@@ -1818,6 +1886,14 @@ impl Browser {
             eprintln!("graphics context lost; frame skipped");
             return;
         }
+        #[cfg(target_os = "macos")]
+        {
+            self.shell.window_buttons = self.window.fullscreen().is_none();
+            if self.shell.window_buttons {
+                crate::title_bar::place_buttons(&self.window, bar::STRIP.into());
+            }
+        }
+        look::begin(&self.egui.egui_ctx);
         let Self { egui, window, shell, tabs, page, .. } = self;
         egui.run(window, |ui| *page = ui::draw(ui, shell, tabs));
         let ppp = self.egui.egui_ctx.pixels_per_point();
@@ -1827,11 +1903,19 @@ impl Browser {
                 self.page_size = size;
             }
         }
+        let old_size = self.screen.size();
         for tab in &self.tabs {
             if self.screen.size() != self.page_size {
                 tab.webview.resize(self.page_size);
             }
         }
+        if self.screen.size() != old_size
+            && let Some(tab) = self.active()
+        {
+            // Its new memory is empty.
+            self.screen.paint(&tab.webview);
+        }
+        self.screen.ready();
         self.context.prepare_for_rendering();
         self.egui.paint(&self.window);
         self.shoot();
@@ -1862,8 +1946,11 @@ impl Browser {
         let ppp = self.egui.egui_ctx.pixels_per_point();
         let page = self.page.map(|r| (DevicePoint::new(r.min.x * ppp, r.min.y * ppp), r));
         let chat = &self.shell.chat;
+        // A press beside an open menu only closes it.
+        let menu = egui::Popup::is_any_open(&self.egui.egui_ctx);
         let over_page = |p: DevicePoint| {
-            !page.is_some_and(|(min, _)| chat.has(egui::pos2((min.x + p.x) / ppp, (min.y + p.y) / ppp)))
+            !menu
+                && !page.is_some_and(|(min, _)| chat.has(egui::pos2((min.x + p.x) / ppp, (min.y + p.y) / ppp)))
                 && page.is_some_and(|(min, r)| {
                     p.x >= 0. && p.y >= 0. && min.x + p.x < r.max.x * ppp && min.y + p.y < r.max.y * ppp
                 })
@@ -1888,6 +1975,17 @@ impl Browser {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let over = over_page(self.mouse);
+                let held = self.egui.egui_ctx.pointer_latest_pos().is_some_and(|at| self.shell.grip.has(at));
+                if held && !menu && (*state, *button) == (ElementState::Pressed, winit::event::MouseButton::Left) {
+                    // Twice in a row makes it large, as a title bar does.
+                    let twice = self.gripped.replace(Instant::now()).is_some_and(|t| t.elapsed().as_millis() < 400);
+                    if twice {
+                        self.window.set_maximized(!self.window.is_maximized());
+                    } else {
+                        let _ = self.window.drag_window();
+                    }
+                    return;
+                }
                 if *state == ElementState::Pressed {
                     self.page_focused = over;
                     if over {
@@ -2033,6 +2131,31 @@ fn notify(text: &str) {
 
 pub fn on_path(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
+/// A website's icon, for its tab.
+fn icon(ctx: &egui::Context, image: &servo::Image) -> Option<egui::TextureHandle> {
+    let size = [image.width as usize, image.height as usize];
+    // The website chooses the size, and a picture larger than the graphics card takes would end 9Flow.
+    if size[0].max(size[1]) > 512 {
+        return None;
+    }
+    let rgba: Vec<u8> = match image.format {
+        servo::PixelFormat::RGBA8 => image.data().to_vec(),
+        servo::PixelFormat::BGRA8 => {
+            image.data().as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect()
+        }
+        servo::PixelFormat::RGB8 => {
+            image.data().as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+        }
+        _ => return None,
+    };
+    if rgba.len() != size[0] * size[1] * 4 || rgba.is_empty() {
+        return None;
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+    let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    Some(ctx.load_texture("site", image, options))
 }
 
 /// Address bar text: an address if it looks like one, else a search.

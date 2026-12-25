@@ -22,6 +22,7 @@ use crate::AppEvent;
 use crate::agent::{Action, Target, Usage};
 use crate::approvals;
 use crate::flow::ScriptStep;
+use crate::history;
 use crate::limits::{self, Access};
 use crate::motion::Motion;
 use crate::pace::{Pace, WAITS};
@@ -118,6 +119,8 @@ pub struct AgentInfo {
     pub cost: Option<String>,
     /// A step with consequences that was carried out, but whose result the page never showed.
     pub unsure: Option<approvals::Step>,
+    /// Those that are over, for the history.
+    pub steps: Vec<history::Step>,
     /// The page with a picture of every step, once the run is over.
     pub proof: Option<PathBuf>,
 }
@@ -141,8 +144,31 @@ impl AgentInfo {
             lane_of: None,
             cost: None,
             unsure: None,
+            steps: vec![],
             proof: None,
         }
+    }
+
+    /// For the history. `None` if this is not the whole of a saved flow.
+    pub fn ended(&self, error: Option<String>, report: Option<PathBuf>) -> Option<history::Run> {
+        let flow = self.flow_file.clone().filter(|_| self.lane_of.is_none())?;
+        let took = self.started.elapsed();
+        let mut steps = self.steps.clone();
+        steps.sort_by_key(|s| s.ix);
+        Some(history::Run {
+            flow: std::path::absolute(&flow).unwrap_or(flow),
+            agent: self.name.clone(),
+            by: self.by.clone(),
+            started: chrono::Local::now() - took,
+            seconds: took.as_secs(),
+            error,
+            report,
+            calls: self.used.calls,
+            tokens_in: self.used.input,
+            tokens_out: self.used.output,
+            version: self.version,
+            steps,
+        })
     }
 }
 
@@ -200,6 +226,10 @@ pub struct Tab {
     /// The id of the bot whose sign-ins it uses.
     pub bot: String,
     pub screen: Rc<Screen>,
+    /// The website's own.
+    pub icon: Option<egui::TextureHandle>,
+    /// Opened by the person without an address. As long as it stays empty, 9Flow draws `home.rs` there.
+    pub home: bool,
     /// For the view of all tabs, and only while that shows.
     pub small: Option<(OffscreenRenderingContext, Instant)>,
     pub agent: Option<AgentInfo>,
@@ -231,6 +261,8 @@ impl Tab {
             webview,
             bot,
             screen,
+            icon: None,
+            home: false,
             small: None,
             agent: None,
             cursor,
@@ -246,6 +278,10 @@ impl Tab {
             pace,
             due: None,
         }
+    }
+
+    pub fn is_home(&self) -> bool {
+        self.home && self.webview.url().is_none_or(|u| u.as_str() == "about:blank")
     }
 
     pub fn title(&self) -> String {

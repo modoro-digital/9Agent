@@ -1,17 +1,17 @@
-//! Toolbar, tab strip, agent panel, and the agents' cursors over the pages.
+//! What is around the page: the panel beside it, and the agents' cursors over it. The top of the window is in `bar.rs`.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{Local, Weekday};
 use egui::{
-    Color32, CornerRadius, Frame, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
-    Vec2,
+    Align, Color32, Frame, Layout, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
+    WidgetInfo, WidgetType,
 };
-use servo::LoadStatus;
 
 use crate::agent::Provider;
 use crate::approvals::Approvals;
+use crate::bar;
 use crate::bots::Bots;
 use crate::bots_ui;
 use crate::chat::{self, Chat};
@@ -19,7 +19,10 @@ use crate::editor::{self, Editor};
 use crate::editor_ui;
 use crate::flow::{self, Flow, Kind};
 use crate::history;
+use crate::history_ui;
+use crate::home;
 use crate::limits::{Access, Permissions};
+use crate::look::{self, AGENTS, Icon};
 use crate::mcp::Question;
 use crate::motion::{Motion, SPEED_MAX, SPEED_MIN, Style};
 use crate::schedule::{self, Schedule};
@@ -28,21 +31,6 @@ use crate::settings::Settings;
 use crate::share_ui;
 use crate::tab::{State, Tab};
 use crate::teach::Teach;
-
-// Violet to blue, on a near-black navy.
-pub const BG: Color32 = Color32::from_rgb(13, 12, 34);
-pub const PANEL: Color32 = Color32::from_rgb(22, 20, 54);
-pub const RAISED: Color32 = Color32::from_rgb(40, 36, 92);
-pub const VIOLET: Color32 = Color32::from_rgb(124, 92, 255);
-pub const BLUE: Color32 = Color32::from_rgb(64, 132, 255);
-pub const TEXT: Color32 = Color32::from_rgb(232, 232, 250);
-pub const MUTED: Color32 = Color32::from_rgb(160, 158, 200);
-pub const WARN: Color32 = Color32::from_rgb(255, 196, 92);
-pub const GOOD: Color32 = Color32::from_rgb(92, 224, 170);
-pub const BAD: Color32 = Color32::from_rgb(255, 122, 140);
-/// Told apart by hue, all within violet to cyan.
-pub const AGENTS: [Color32; 5] =
-    [VIOLET, BLUE, Color32::from_rgb(214, 92, 255), Color32::from_rgb(48, 190, 240), Color32::from_rgb(104, 88, 200)];
 
 pub enum Cmd {
     Go(String),
@@ -82,12 +70,31 @@ pub enum Cmd {
     OpenReport(PathBuf),
 }
 
+/// What the panel beside the page shows.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Side {
+    Flows,
+    Bot,
+    Settings,
+}
+
 pub struct Shell {
+    /// `None` leaves all the room to the page.
+    pub side: Option<Side>,
+    /// The flow whose settings are open.
+    pub detail: Option<PathBuf>,
+    pub grip: bar::Grip,
+    /// Whether macOS's own are on the strip of tabs. Not in full screen.
+    pub window_buttons: bool,
+    /// What is typed on the page of a new tab.
+    pub home_text: String,
     pub location: String,
     pub editing: bool,
     pub focus_location: bool,
     /// Show every agent's page at once.
     pub grid: bool,
+    /// The list of earlier runs, in the place of the page.
+    pub history: Option<history_ui::View>,
     pub active: u64,
     pub key: String,
     /// What came of saving or removing the key.
@@ -121,58 +128,40 @@ pub struct Shell {
     pub cmds: Vec<Cmd>,
 }
 
-pub fn style(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    // egui's own font lacks Vietnamese letters.
-    for path in ["/System/Library/Fonts/Supplemental/Arial.ttf", r"C:\Windows\Fonts\segoeui.ttf"] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert("system".into(), Arc::new(egui::FontData::from_owned(bytes)));
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "system".into());
-            break;
-        }
-    }
-    ctx.set_fonts(fonts);
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(8., 6.);
-        s.spacing.button_padding = Vec2::new(10., 5.);
-        let v = &mut s.visuals;
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.extreme_bg_color = BG;
-        v.override_text_color = Some(TEXT);
-        v.selection.bg_fill = VIOLET;
-        for (w, fill) in
-            [(&mut v.widgets.inactive, RAISED), (&mut v.widgets.hovered, VIOLET), (&mut v.widgets.active, BLUE)]
-        {
-            w.weak_bg_fill = fill;
-            w.bg_fill = fill;
-            w.corner_radius = CornerRadius::same(8);
-        }
-    });
-}
-
 /// Draws one frame and returns where the active page is, in points. `None` in the grid view.
 pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
-    let bar = Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 7));
-    Panel::top("tabs").frame(bar).show_inside(ui, |ui| tab_strip(ui, shell, tabs));
+    bar::tabs(ui, shell, tabs);
     if shell.editing_flow {
-        editor_ui::draw(ui, shell, tabs);
+        bar::notes(ui, shell, tabs);
+        editor_ui::draw(ui, shell);
         return None;
     }
-    Panel::top("toolbar").frame(bar).show_inside(ui, |ui| toolbar(ui, shell, tabs));
-    Panel::right("agents").exact_size(300.).frame(bar).show_inside(ui, |ui| agent_panel(ui, shell, tabs));
+    bar::toolbar(ui, shell, tabs);
+    bar::notes(ui, shell, tabs);
+    if let Some(side) = shell.side {
+        let frame = Frame::new().fill(look::panel()).inner_margin(Margin { left: 16, right: 8, top: 12, bottom: 0 });
+        Panel::right("side").exact_size(348.).frame(frame).show_inside(ui, |ui| panel(ui, shell, tabs, side));
+    }
 
     let area = ui.available_rect_before_wrap();
+    if let Some(mut view) = shell.history.take() {
+        if history_ui::draw(ui, shell, tabs, &mut view) {
+            shell.history = Some(view);
+        }
+        return None;
+    }
     chat::draw(ui, shell, tabs, area);
     if !shell.grid {
         if let Some((ix, tab)) = tabs.iter().enumerate().find(|(_, t)| t.id == shell.active) {
+            if tab.is_home() {
+                home::draw(ui, shell, tabs, area);
+                return None;
+            }
             page(ui, tab, ix, area, false);
         }
         return Some(area);
     }
-    ui.painter().rect_filled(area, 0., BG);
+    ui.painter().rect_filled(area, 0., look::field());
     let cols = (tabs.len() as f32).sqrt().ceil().max(1.);
     let rows = (tabs.len() as f32 / cols).ceil().max(1.);
     let cell = Vec2::new(area.width() / cols, area.height() / rows);
@@ -187,9 +176,13 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
             egui::Align2::LEFT_BOTTOM,
             titled(shell, tab, 40),
             egui::FontId::proportional(13.),
-            TEXT,
+            look::ink(),
         );
-        page(ui, tab, ix, rect, true);
+        if tab.is_home() {
+            home::tile(ui, rect);
+        } else {
+            page(ui, tab, ix, rect, true);
+        }
         ui.painter().rect_stroke(rect, 0., Stroke::new(2.0_f32, AGENTS[ix % AGENTS.len()]), egui::StrokeKind::Outside);
         if ui.interact(rect, ui.id().with(tab.id), Sense::click()).clicked() {
             shell.cmds.push(Cmd::Select(tab.id));
@@ -205,67 +198,6 @@ fn titled(shell: &Shell, tab: &Tab, max: usize) -> String {
         Some(bot) => format!("{}: {}", short(&bot.name, 14), short(&tab.title(), max - 4)),
         None => short(&tab.title(), max),
     }
-}
-
-fn tab_strip(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
-    ScrollArea::horizontal().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            for (ix, tab) in tabs.iter().enumerate() {
-                let on = tab.id == shell.active && !shell.grid && !shell.editing_flow;
-                let dot = if tab.agent.is_some() { "● " } else { "" };
-                let title = format!("{dot}{}", titled(shell, tab, 22));
-                let title = RichText::new(title).color(if on { TEXT } else { MUTED });
-                let edge = if tab.agent.is_some() { AGENTS[ix % AGENTS.len()] } else { Color32::TRANSPARENT };
-                let button =
-                    egui::Button::new(title).fill(if on { RAISED } else { BG }).stroke(Stroke::new(1.5_f32, edge));
-                if ui.add(button).clicked() {
-                    shell.cmds.push(Cmd::Select(tab.id));
-                }
-                if ui.small_button("×").on_hover_text("Close tab").clicked() {
-                    shell.cmds.push(Cmd::Close(tab.id));
-                }
-            }
-            if ui.button("+").on_hover_text("New tab").clicked() {
-                shell.cmds.push(Cmd::NewTab);
-            }
-            if ui.selectable_label(shell.grid && !shell.editing_flow, "All tabs").clicked() {
-                shell.grid = !shell.grid || shell.editing_flow;
-                shell.editing_flow = false;
-            }
-        });
-    });
-}
-
-fn toolbar(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
-    let Some(tab) = tabs.iter().find(|t| t.id == shell.active) else { return };
-    if !shell.editing {
-        shell.location = tab.webview.url().map(|u| u.to_string()).unwrap_or_default();
-    }
-    ui.horizontal(|ui| {
-        if ui.add_enabled(tab.webview.can_go_back(), egui::Button::new("<")).clicked() {
-            shell.cmds.push(Cmd::Back);
-        }
-        if ui.add_enabled(tab.webview.can_go_forward(), egui::Button::new(">")).clicked() {
-            shell.cmds.push(Cmd::Forward);
-        }
-        let loading = tab.webview.load_status() != LoadStatus::Complete;
-        if ui.button(if loading { "Loading" } else { "Reload" }).clicked() {
-            shell.cmds.push(Cmd::Reload);
-        }
-        let field = ui.add(
-            TextEdit::singleline(&mut shell.location)
-                .hint_text("Search or enter an address")
-                .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(12, 6)),
-        );
-        if std::mem::take(&mut shell.focus_location) {
-            field.request_focus();
-        }
-        shell.editing = field.has_focus();
-        if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            shell.cmds.push(Cmd::Go(shell.location.clone()));
-        }
-    });
 }
 
 /// The buttons under a question about a step.
@@ -335,18 +267,19 @@ pub fn report_options(ui: &mut Ui, flow: &mut Flow) -> bool {
                  website, or to show that it was done. The pictures stay on this computer, in the \"proofs\" folder.";
     // Flows of `[[agent]]` have no steps to show.
     let pictures = !flow.steps.is_empty()
-        && ui.checkbox(&mut flow.pictures, "Keep a picture of every step").on_hover_text(about).changed();
+        && look::check(ui, &mut flow.pictures, "Keep a picture of every step").on_hover_text(about).changed();
     if !reads {
         return pictures;
     }
     let about = "Puts the values it read into a table, with their sources, and uses no tokens for it. The AI still writes \
                  the report when a step read whole texts.";
     let mut changed = pictures
-        | ui.checkbox(&mut flow.plain_report, "Report as plain tables, without AI").on_hover_text(about).changed();
+        | look::check(ui, &mut flow.plain_report, "Report as plain tables, without AI").on_hover_text(about).changed();
     if flow.plain_report {
         let about = "Leaves out what was the same the last time. If nothing is new, nothing is sent.";
-        changed |=
-            ui.checkbox(&mut flow.only_changes, "Only what changed since the last run").on_hover_text(about).changed();
+        changed |= look::check(ui, &mut flow.only_changes, "Only what changed since the last run")
+            .on_hover_text(about)
+            .changed();
     }
     changed
 }
@@ -410,7 +343,7 @@ pub fn schedule(
             let next = s.next(s.last).filter(|_| !s.paused).map(|t| t.format("Next: %a %d %b, %H:%M").to_string());
             ui.label(next.unwrap_or("It does not run while paused.".into()));
             if s.by != "you" {
-                ui.colored_label(WARN, format!("Set by {}", short(&s.by, 40)));
+                ui.colored_label(look::warn(), format!("Set by {}", short(&s.by, 40)));
             }
             ui.horizontal(|ui| {
                 if ui.button(if s.paused { "Go on" } else { "Pause" }).clicked() {
@@ -429,7 +362,7 @@ pub fn schedule(
             ui.selectable_value(&mut draft.by_time, true, "At");
             ui.selectable_value(&mut draft.by_time, false, "Every");
             if draft.by_time {
-                ui.add(TextEdit::singleline(&mut draft.at).hint_text("09:00, 17:30").desired_width(120.));
+                ui.add(look::entry(&mut draft.at).hint_text("09:00, 17:30").desired_width(120.));
             } else {
                 ui.add(egui::DragValue::new(&mut draft.every).range(5..=24 * 60).suffix(" min"));
             }
@@ -442,14 +375,14 @@ pub fn schedule(
         ui.label("Before steps such as buy or send");
         let set = asking(ui, &mut flow.permissions, &mut flow.approvals);
         let about = "Otherwise it runs without a window, which opens only if something is wrong or you are needed";
-        ui.checkbox(&mut draft.show, "Show the window while it runs").on_hover_text(about);
+        look::check(ui, &mut draft.show, "Show the window while it runs").on_hover_text(about);
         let schedule = draft.done();
         let problem = match draft.days {
             [false, false, false, false, false, false, false] => Err("Choose at least one day.".to_owned()),
             _ => schedule.check(),
         };
         if let Err(e) = &problem {
-            ui.colored_label(WARN, e);
+            ui.colored_label(look::warn(), e);
         }
         let name = if now.is_some() { "Change schedule" } else { "Schedule it" };
         if ui.add_enabled(problem.is_ok(), egui::Button::new(name)).clicked() {
@@ -459,7 +392,7 @@ pub fn schedule(
             ui.data_mut(|d| d.insert_temp(id, draft));
         }
         let when = "Runs while the computer is awake and 9Flow is on, with or without its window.";
-        ui.label(RichText::new(when).size(12.).color(MUTED));
+        ui.label(RichText::new(when).size(12.).color(look::muted()));
         #[cfg(target_os = "macos")]
         if now.is_some() && !at_login && ui.button("Start 9Flow at login too").clicked() {
             cmds.push(Cmd::StartAtLogin(true));
@@ -492,8 +425,7 @@ fn permissions(ui: &mut Ui, path: &std::path::Path, permissions: &mut Permission
             // Kept as typed until the person is done, or a space or comma could never be written.
             let id = ui.id().with("sites");
             let mut text = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| permissions.sites.join(", "));
-            let field =
-                ui.add(TextEdit::singleline(&mut text).hint_text("Any public site").desired_width(f32::INFINITY));
+            let field = ui.add(look::entry(&mut text).hint_text("Any public site").desired_width(f32::INFINITY));
             if field.lost_focus() {
                 let words = text.split([',', ' ']).filter(|w| !w.is_empty());
                 permissions.sites = words.map(str::to_lowercase).collect();
@@ -510,269 +442,410 @@ fn permissions(ui: &mut Ui, path: &std::path::Path, permissions: &mut Permission
     .inner
 }
 
-fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
+/// What one row says about a flow: what it does now, or how it went and when it runs again.
+fn status(shell: &Shell, tab: Option<&Tab>, path: &Path) -> (String, Color32) {
+    if let Some(agent) = tab.and_then(|t| t.agent.as_ref()) {
+        return match &agent.state {
+            State::NeedsPerson(_) | State::Approval(_) => ("Waits for you".into(), look::warn()),
+            _ => (agent.log.last().cloned().unwrap_or("Starting".into()), look::link()),
+        };
+    }
+    let file = std::path::absolute(path).unwrap_or(path.to_owned());
+    let next = shell.schedules.get(&file).map(|s| match s.next(s.last).filter(|_| !s.paused) {
+        Some(at) => format!(", next {}", when(at)),
+        None => ", paused".into(),
+    });
+    let next = next.unwrap_or_default();
+    match shell.runs.iter().rev().find(|r| r.flow == file) {
+        Some(run) if run.error.is_none() => (format!("Worked {}{next}", when(run.started)), look::muted()),
+        Some(run) if run.stopped() => (format!("Stopped {}{next}", when(run.started)), look::muted()),
+        Some(run) => (format!("Failed {}{next}", when(run.started)), look::bad()),
+        None => (format!("Not run yet{next}"), look::muted()),
+    }
+}
+
+pub fn when(at: chrono::DateTime<Local>) -> String {
+    let days = (at.date_naive() - Local::now().date_naive()).num_days();
+    let time = at.format("%H:%M");
+    match days {
+        0 => format!("today at {time}"),
+        1 => format!("tomorrow at {time}"),
+        -1 => format!("yesterday at {time}"),
+        _ => format!("{} at {time}", at.format("%-d %b")),
+    }
+}
+
+/// Where this flow runs now.
+pub fn running<'a>(tabs: &'a [Tab], path: &Path) -> Option<&'a Tab> {
+    let here = |t: &&Tab| {
+        t.agent
+            .as_ref()
+            .is_some_and(|a| a.flow_file.as_deref() == Some(path) && a.lane_of.is_none() && !a.state.is_over())
+    };
+    tabs.iter().find(here)
+}
+
+/// A flow in a list. Returns whether the person wants to see more of it.
+pub fn flow_row(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], path: &Path, flow: &Flow, open: bool) -> bool {
+    let tab = running(tabs, path);
+    let (mut about, mut color) = status(shell, tab, path);
+    if let (Some(maker), None) = (&flow.maker, tab) {
+        // Beside the button that runs it, because the person may not have read it yet.
+        (about, color) = (format!("Made by {}. {about}", short(maker, 24)), look::warn());
+    }
+    let (rect, row) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), Sense::click());
+    row.widget_info(|| WidgetInfo::selected(WidgetType::CollapsingHeader, true, open, &flow.name));
+    if row.hovered() {
+        ui.painter().rect_filled(rect, 10., look::raised().gamma_multiply(0.55));
+    }
+    let round = Rect::from_center_size(Pos2::new(rect.left() + 23., rect.center().y), Vec2::splat(30.));
+    if look::play_button(&mut look::at(ui, round), tab.is_some()).clicked() {
+        shell.cmds.push(match tab {
+            Some(tab) => Cmd::Stop(tab.id),
+            None => Cmd::Run(flow.clone()),
+        });
+    }
+    let (left, width) = (round.right() + 12., rect.right() - round.right() - 42.);
+    let middle = rect.center().y;
+    look::line_of_text(ui, Pos2::new(left, middle - 9.), width, &flow.name, look::bold(13.5), look::ink());
+    look::line_of_text(ui, Pos2::new(left, middle + 9.), width, &about, egui::FontId::proportional(12.), color);
+    let icon = if open { Icon::Down } else { Icon::Right };
+    icon.paint(ui.painter(), Pos2::new(rect.right() - 16., middle), 15., look::muted());
+    row.clicked()
+}
+
+fn panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab], side: Side) {
+    let bot = shell.bots.as_ref().ok().filter(|b| b.all.len() > 1).and_then(|b| b.get(&shell.bot));
+    let name = match side {
+        Side::Flows => bot.map_or("Flows".into(), |b| format!("Flows of {}", b.name)),
+        Side::Bot => bot.map_or("Bot".into(), |b| b.name.clone()),
+        Side::Settings => "Settings".into(),
+    };
+    ui.horizontal(|ui| {
+        ui.label(look::title(short(&name, 34), 16.));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if look::icon_button(ui, Icon::Close, 26., false, "Close the panel").clicked() {
+                shell.side = None;
+            }
+        });
+    });
+    ui.add_space(4.);
+    if let Err(e) = &shell.bots {
+        ui.colored_label(look::bad(), format!("The bots cannot be read, so no flow runs. {e}"));
+    }
+    if side == Side::Flows {
+        let foot = Frame::new().inner_margin(Margin { top: 10, bottom: 12, right: 8, left: 0 });
+        Panel::bottom("side foot").frame(foot).show_inside(ui, |ui| new_flow(ui, shell));
+    }
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.label(RichText::new("9Flow").size(20.).strong().color(VIOLET));
-        if let Some(notice) = &shell.notice {
-            ui.colored_label(BAD, notice);
-        }
-        ui.add_space(4.);
-        // An agent that has given up needs no answer.
-        shell.questions.retain(|q| !q.reply.is_closed());
-        for (ix, question) in shell.questions.iter().enumerate() {
-            Frame::new().fill(BG).stroke(Stroke::new(1.0_f32, WARN)).corner_radius(8).inner_margin(10).show(ui, |ui| {
-                ui.label(RichText::new(&question.text).strong());
-                for (n, option) in question.options.iter().enumerate() {
-                    if ui.button(*option).clicked() {
-                        shell.cmds.push(Cmd::Reply(ix, n));
-                    }
+        ui.set_max_width(ui.available_width() - 8.);
+        match side {
+            Side::Flows => flows(ui, shell, tabs),
+            Side::Settings => settings(ui, shell),
+            Side::Bot => {
+                let mut asked = vec![];
+                if let Ok(bots) = &shell.bots {
+                    bots_ui::section(ui, bots, &shell.bot, &mut shell.bot_form, &mut asked);
                 }
-            });
-        }
-        let mut asked = vec![];
-        match &shell.bots {
-            Ok(bots) => bots_ui::section(ui, bots, &shell.bot, &mut shell.bot_form, &mut asked),
-            Err(e) => drop(ui.colored_label(BAD, format!("The bots cannot be read, so no flow runs. {e}"))),
-        }
-        ui.separator();
-        ui.label(RichText::new("Flows").strong());
-        for (path, flow) in &mut shell.flows {
-            if shell.bots.as_ref().is_ok_and(|b| b.of(path).id != shell.bot) {
-                continue;
-            }
-            match flow {
-                Ok(flow) => {
-                    ui.horizontal(|ui| {
-                        if ui.button("Run").clicked() {
-                            shell.cmds.push(Cmd::Run(flow.clone()));
-                        }
-                        let n = flow.agents.len();
-                        if flow.steps.is_empty() {
-                            ui.label(format!("{} ({n} agent{})", flow.name, if n == 1 { "" } else { "s" }));
-                        } else {
-                            if ui.button("Edit").clicked() {
-                                shell.cmds.push(Cmd::Edit(editor::Cmd::Open(Some(path.clone()))));
-                            }
-                            ui.label(&flow.name);
-                        }
-                    });
-                    let file = std::path::absolute(&path).unwrap_or(path.clone());
-                    let runs: Vec<_> = shell.runs.iter().filter(|r| r.flow == file).collect();
-                    if let Some(line) = history::summary(&runs) {
-                        ui.label(RichText::new(line).size(12.).color(MUTED));
-                    }
-                    if let Some(maker) = &flow.maker {
-                        ui.colored_label(WARN, format!("Made by {}", short(maker, 40)));
-                    }
-                    if let Ok(bots) = &shell.bots {
-                        bots_ui::owner(ui, bots, path, &mut asked);
-                    }
-                    let mut shares = vec![];
-                    share_ui::inputs(ui, path, flow, &mut shares);
-                    let approvals = flow.approvals.clone();
-                    if schedule(
-                        ui,
-                        path,
-                        flow,
-                        shell.schedules.get(&file),
-                        #[cfg(target_os = "macos")]
-                        shell.at_login,
-                        &mut shell.cmds,
-                    ) | report_options(ui, flow)
-                        | motion(ui, path, &mut flow.motion)
-                        | permissions(ui, path, &mut flow.permissions, &mut flow.approvals)
-                    {
-                        shell.cmds.push(Cmd::SaveSettings(path.clone(), flow.settings()));
-                    }
-                    let mut sends = vec![];
-                    send_ui::section(ui, path, flow, &mut shell.send, &mut sends);
-                    shell.cmds.extend(sends.into_iter().map(Cmd::Send));
-                    share_ui::give(ui, path, flow, &mut shell.desk, &mut shares);
-                    shell.cmds.extend(shares.into_iter().map(Cmd::Share));
-                    if approvals != flow.approvals {
-                        shell.cmds.push(Cmd::SaveApprovals(path.clone(), flow.approvals.clone()));
-                    }
-                }
-                Err(e) => {
-                    ui.colored_label(BAD, format!("{}: {e}", path.display()));
-                }
+                shell.cmds.extend(asked.into_iter().map(Cmd::Bots));
             }
         }
-        if let Ok(bots) = &shell.bots
-            && bots.all.len() > 1
-            && !shell.flows.iter().any(|(path, _)| bots.of(path).id == shell.bot)
-        {
-            let about = "None yet. Make one here, or choose another bot and hand one of its flows over.";
-            ui.label(RichText::new(about).size(12.).color(MUTED));
+        ui.add_space(12.);
+    });
+}
+
+fn new_flow(ui: &mut Ui, shell: &mut Shell) {
+    ui.horizontal(|ui| {
+        if ui.add(look::primary("Teach a new flow")).clicked() {
+            shell.chat.teach();
         }
-        shell.cmds.extend(asked.into_iter().map(Cmd::Bots));
-        if ui.button("New flow").clicked() {
+        if ui.button("Build by hand").clicked() {
             shell.cmds.push(Cmd::Edit(editor::Cmd::Open(None)));
         }
-        let mut shares = vec![];
-        share_ui::take(ui, &mut shell.desk, &mut shares);
-        shell.cmds.extend(shares.into_iter().map(Cmd::Share));
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("Run on");
-            ui.selectable_value(&mut shell.provider, Provider::Codex, "GPT");
-            ui.selectable_value(&mut shell.provider, Provider::Claude, "Claude");
-        });
-        ui.collapsing("Model", |ui| match shell.provider {
-            Provider::Codex => {
-                ui.label("Uses your ChatGPT plan through the Codex CLI. No API key needed.");
-                ui.label("Model");
-                let hint = "Codex's own choice";
-                ui.add(TextEdit::singleline(&mut shell.gpt_model).hint_text(hint).desired_width(f32::INFINITY));
-            }
-            Provider::Claude => {
-                ui.label("Claude API key, kept until you quit");
-                let field = TextEdit::singleline(&mut shell.key).password(true).desired_width(f32::INFINITY);
-                #[cfg(target_os = "macos")]
-                {
-                    ui.add(field.hint_text("Empty uses the saved key"));
-                    ui.horizontal(|ui| {
-                        let typed = !shell.key.trim().is_empty();
-                        if ui.add_enabled(typed, egui::Button::new("Save in Keychain")).clicked() {
-                            shell.cmds.push(Cmd::SaveKey);
-                        }
-                        if ui.button("Remove saved key").clicked() {
-                            shell.cmds.push(Cmd::ForgetKey);
-                        }
-                    });
-                    if !shell.key_note.is_empty() {
-                        ui.colored_label(MUTED, &shell.key_note);
-                    }
-                }
-                #[cfg(not(target_os = "macos"))]
-                ui.add(field);
-                ui.label("Model");
-                ui.add(TextEdit::singleline(&mut shell.model).desired_width(f32::INFINITY));
-            }
-        });
-        let mut let_sleep = shell.settings.let_sleep;
-        let mut page_gap = shell.settings.page_gap;
-        let mut block_ads = shell.settings.block_ads;
-        let (mut agents_always, mut agents_schedule) = (shell.settings.agents_always, shell.settings.agents_schedule);
-        #[cfg(target_os = "macos")]
-        ui.collapsing("Settings", |ui| {
-            let about = "Otherwise 9Flow asks you the first time each one comes, every time 9Flow starts";
-            ui.checkbox(&mut agents_always, "Let agents on this computer in without asking").on_hover_text(about);
-            let about = "Only flows that worked in a test since their last change";
-            ui.checkbox(&mut agents_schedule, "Let them schedule flows without asking").on_hover_text(about);
-            let mut on = shell.at_login;
-            let about = "9Flow starts with the computer, without a window, so that scheduled flows run";
-            if ui.checkbox(&mut on, "Start at login").on_hover_text(about).changed() {
-                shell.cmds.push(Cmd::StartAtLogin(on));
-            }
-            let mut awake = !let_sleep;
-            let about = "Only while one runs. Closing the lid still puts a laptop to sleep.";
-            ui.checkbox(&mut awake, "Keep the computer awake while a flow runs").on_hover_text(about);
-            let_sleep = !awake;
-            let about = "Pages load faster. Uses the lists of easylist.to, which 9Flow gets from there every four days. Turn it \
-                         off if a site does not work.";
-            ui.checkbox(&mut block_ads, "Block ads and trackers").on_hover_text(about);
-            let mut gap = shell.settings.page_gap();
-            let about = "Counted for each site, over all tabs. More is kinder to the site, and it is less likely to turn you away.";
-            ui.horizontal(|ui| {
-                let field = egui::DragValue::new(&mut gap).range(0..=60).suffix(" s");
-                if ui.add(field).on_hover_text(about).changed() {
-                    page_gap = Some(gap);
-                }
-                ui.label("between pages of one site");
-            });
-        });
-        let chosen = Settings {
-            provider: Some(shell.provider),
-            claude_model: shell.model.trim().into(),
-            gpt_model: shell.gpt_model.trim().into(),
-            let_sleep,
-            agents_always,
-            agents_schedule,
-            page_gap,
-            block_ads,
-        };
-        if chosen != shell.settings {
-            shell.cmds.push(Cmd::SaveSettingsOfApp(chosen));
+    });
+}
+
+fn flows(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
+    let mut asked = vec![];
+    let mut any = false;
+    // Out of the shell while its rows are drawn, which also need the rest of it.
+    let mut all = std::mem::take(&mut shell.flows);
+    for (path, flow) in &mut all {
+        if shell.bots.as_ref().is_ok_and(|b| b.of(path).id != shell.bot) {
+            continue;
         }
-        ui.separator();
-        ui.label(RichText::new("Agents").strong());
-        for (ix, tab) in tabs.iter().enumerate() {
-            let Some(agent) = &tab.agent else { continue };
-            Frame::new()
-                .fill(BG)
-                .corner_radius(10)
-                .inner_margin(10)
-                .stroke(Stroke::new(1.0_f32, AGENTS[ix % AGENTS.len()]))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if ui.link(RichText::new(&agent.name).strong()).clicked() {
-                            shell.cmds.push(Cmd::Select(tab.id));
-                        }
-                        if matches!(agent.state, State::Working | State::NeedsPerson(_) | State::Approval(_))
-                            && ui.small_button("Stop").clicked()
-                        {
-                            shell.cmds.push(Cmd::Stop(tab.id));
-                        }
-                    });
-                    match &agent.state {
-                        State::Working => drop(ui.colored_label(MUTED, "Working")),
-                        State::Stopped => drop(ui.colored_label(MUTED, "Stopped")),
-                        State::Failed(e) => drop(ui.colored_label(BAD, e)),
-                        State::Done(None) => drop(ui.colored_label(GOOD, "Done")),
-                        State::Done(Some(path)) => {
-                            ui.colored_label(GOOD, "Report saved");
-                            if ui.button("Open report").clicked() {
-                                shell.cmds.push(Cmd::OpenReport(path.clone()));
-                            }
-                        }
-                        State::NeedsPerson(request) => {
-                            ui.colored_label(WARN, request);
-                            if ui.button("Continue").clicked() {
-                                shell.cmds.push(Cmd::Answer(tab.id, true));
-                            }
-                        }
-                        State::Approval(request) => {
-                            ui.colored_label(WARN, request);
-                            approval(ui, tab, &mut shell.cmds);
-                        }
+        any = true;
+        match flow {
+            Ok(flow) => {
+                let open = shell.detail.as_ref() == Some(path);
+                if flow_row(ui, shell, tabs, path, flow, open) {
+                    shell.detail = (!open).then(|| path.clone());
+                }
+                let mut shares = vec![];
+                // Seen without looking for them, because the flow does not run without.
+                if open || flow.inputs.iter().any(|i| !flow.values.contains_key(i)) {
+                    share_ui::inputs(ui, path, flow, &mut shares);
+                }
+                if open {
+                    details(ui, shell, path, flow, &mut asked, &mut shares);
+                    ui.add_space(6.);
+                }
+                shell.cmds.extend(shares.into_iter().map(Cmd::Share));
+            }
+            Err(e) => drop(ui.colored_label(look::bad(), format!("{}: {e}", path.display()))),
+        }
+    }
+    shell.flows = all;
+    shell.cmds.extend(asked.into_iter().map(Cmd::Bots));
+    if !any {
+        let several = shell.bots.as_ref().is_ok_and(|b| b.all.len() > 1);
+        ui.label(look::small(if several {
+            "None yet. Teach one here, or choose another bot and hand one of its flows over."
+        } else {
+            "None yet. Open a website and tell 9Flow what to do there."
+        }));
+    }
+    let mut shares = vec![];
+    ui.add_space(6.);
+    share_ui::take(ui, &mut shell.desk, &mut shares);
+    shell.cmds.extend(shares.into_iter().map(Cmd::Share));
+    let mut heading = Some("In open tabs");
+    for (ix, tab) in tabs.iter().enumerate().filter(|(_, t)| t.agent.is_some()) {
+        if let Some(heading) = heading.take() {
+            ui.add_space(10.);
+            ui.label(look::title(heading, 14.));
+        }
+        at_work(ui, shell, tab, ix);
+    }
+}
+
+fn details(
+    ui: &mut Ui,
+    shell: &mut Shell,
+    path: &Path,
+    flow: &mut Flow,
+    asked: &mut Vec<bots_ui::Cmd>,
+    shares: &mut Vec<share_ui::Cmd>,
+) {
+    let file = std::path::absolute(path).unwrap_or(path.to_owned());
+    let runs: Vec<_> = shell.runs.iter().filter(|r| r.flow == file).collect();
+    if let Some(line) = history::summary(&runs) {
+        ui.label(look::small(line));
+        if ui.link("See every run").clicked() {
+            shell.history = Some(history_ui::View::of(&file));
+        }
+    }
+    if let Some(maker) = &flow.maker {
+        ui.colored_label(look::warn(), format!("Made by {}", short(maker, 40)));
+    }
+    if !flow.steps.is_empty() && ui.button("Edit the steps").clicked() {
+        shell.cmds.push(Cmd::Edit(editor::Cmd::Open(Some(path.to_owned()))));
+    }
+    if let Ok(bots) = &shell.bots {
+        bots_ui::owner(ui, bots, path, asked);
+    }
+    let approvals = flow.approvals.clone();
+    if schedule(
+        ui,
+        path,
+        flow,
+        shell.schedules.get(&file),
+        #[cfg(target_os = "macos")]
+        shell.at_login,
+        &mut shell.cmds,
+    ) | report_options(ui, flow)
+        | motion(ui, path, &mut flow.motion)
+        | permissions(ui, path, &mut flow.permissions, &mut flow.approvals)
+    {
+        shell.cmds.push(Cmd::SaveSettings(path.to_owned(), flow.settings()));
+    }
+    let mut sends = vec![];
+    send_ui::section(ui, path, flow, &mut shell.send, &mut sends);
+    shell.cmds.extend(sends.into_iter().map(Cmd::Send));
+    share_ui::give(ui, path, flow, &mut shell.desk, shares);
+    if approvals != flow.approvals {
+        shell.cmds.push(Cmd::SaveApprovals(path.to_owned(), flow.approvals.clone()));
+    }
+}
+
+fn settings(ui: &mut Ui, shell: &mut Shell) {
+    ui.label(look::title("AI model", 14.));
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut shell.provider, Provider::Codex, "GPT");
+        ui.selectable_value(&mut shell.provider, Provider::Claude, "Claude");
+    });
+    match shell.provider {
+        Provider::Codex => {
+            ui.label("Uses your ChatGPT plan through the Codex CLI. No API key needed.");
+            ui.label("Model");
+            let hint = "Codex's own choice";
+            ui.add(look::entry(&mut shell.gpt_model).hint_text(hint).desired_width(f32::INFINITY));
+        }
+        Provider::Claude => {
+            ui.label("Claude API key, kept until you quit");
+            let field = look::entry(&mut shell.key).password(true).desired_width(f32::INFINITY);
+            #[cfg(target_os = "macos")]
+            {
+                ui.add(field.hint_text("Empty uses the saved key"));
+                ui.horizontal(|ui| {
+                    let typed = !shell.key.trim().is_empty();
+                    if ui.add_enabled(typed, egui::Button::new("Save in Keychain")).clicked() {
+                        shell.cmds.push(Cmd::SaveKey);
                     }
-                    if let Some(cost) = &agent.cost {
-                        ui.label(RichText::new(cost).size(12.));
-                    }
-                    if let Some(path) = &agent.proof
-                        && ui.button("See every step").clicked()
-                    {
-                        shell.cmds.push(Cmd::OpenReport(path.clone()));
-                    }
-                    for line in agent.log.iter().rev().take(5).rev() {
-                        ui.label(RichText::new(short(line, 90)).size(12.).color(MUTED));
+                    if ui.button("Remove saved key").clicked() {
+                        shell.cmds.push(Cmd::ForgetKey);
                     }
                 });
+                if !shell.key_note.is_empty() {
+                    ui.colored_label(look::muted(), &shell.key_note);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            ui.add(field);
+            ui.label("Model");
+            ui.add(look::entry(&mut shell.model).desired_width(f32::INFINITY));
+        }
+    }
+    let mut let_sleep = shell.settings.let_sleep;
+    let mut page_gap = shell.settings.page_gap;
+    let mut keep_runs = shell.settings.keep_runs;
+    let mut block_ads = shell.settings.block_ads;
+    let (mut agents_always, mut agents_schedule) = (shell.settings.agents_always, shell.settings.agents_schedule);
+    ui.add_space(14.);
+    ui.label(look::title("On this computer", 14.));
+    #[cfg(target_os = "macos")]
+    {
+        let about = "Otherwise 9Flow asks you the first time each one comes, every time 9Flow starts";
+        look::check(ui, &mut agents_always, "Let agents on this computer in without asking").on_hover_text(about);
+        let about = "Only flows that worked in a test since their last change";
+        look::check(ui, &mut agents_schedule, "Let them schedule flows without asking").on_hover_text(about);
+        let mut on = shell.at_login;
+        let about = "9Flow starts with the computer, without a window, so that scheduled flows run";
+        if look::check(ui, &mut on, "Start at login").on_hover_text(about).changed() {
+            shell.cmds.push(Cmd::StartAtLogin(on));
+        }
+        let mut awake = !let_sleep;
+        let about = "Only while one runs. Closing the lid still puts a laptop to sleep.";
+        look::check(ui, &mut awake, "Keep the computer awake while a flow runs").on_hover_text(about);
+        let_sleep = !awake;
+        let about = "Pages load faster. Uses the lists of easylist.to, which 9Flow gets from there every four days. Turn it \
+                     off if a site does not work.";
+        look::check(ui, &mut block_ads, "Block ads and trackers").on_hover_text(about);
+        let mut gap = shell.settings.page_gap();
+        let about =
+            "Counted for each site, over all tabs. More is kinder to the site, and it is less likely to turn you away.";
+        ui.horizontal(|ui| {
+            let field = egui::DragValue::new(&mut gap).range(0..=60).suffix(" s");
+            if ui.add(field).on_hover_text(about).changed() {
+                page_gap = Some(gap);
+            }
+            ui.label("between pages of one site");
+        });
+        let mut keep = shell.settings.keep_runs();
+        let about = "Older runs and their pictures are deleted, at the start and once a day. Reports stay. So does the last run of \
+                     each flow that worked, because the next one may build on it.";
+        ui.horizontal(|ui| {
+            ui.label("Keep the history for");
+            let name = |days: u32| if days == 0 { "ever".into() } else { format!("{days} days") };
+            egui::ComboBox::from_id_salt("keep runs").selected_text(name(keep)).show_ui(ui, |ui| {
+                for days in [7, 30, 90, 365, 0] {
+                    if ui.selectable_value(&mut keep, days, name(days)).changed() {
+                        keep_runs = Some(days);
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text(about);
+    }
+    let chosen = Settings {
+        provider: Some(shell.provider),
+        claude_model: shell.model.trim().into(),
+        gpt_model: shell.gpt_model.trim().into(),
+        let_sleep,
+        agents_always,
+        agents_schedule,
+        page_gap,
+        block_ads,
+        keep_runs,
+    };
+    if chosen != shell.settings {
+        shell.cmds.push(Cmd::SaveSettingsOfApp(chosen));
+    }
+}
+
+/// What an agent does or did in one tab.
+fn at_work(ui: &mut Ui, shell: &mut Shell, tab: &Tab, ix: usize) {
+    let Some(agent) = &tab.agent else { return };
+    Frame::new().fill(look::field()).corner_radius(12).inner_margin(12).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+            Icon::Cursor.paint(ui.painter(), rect.center(), 16., AGENTS[ix % AGENTS.len()]);
+            if ui.link(RichText::new(&agent.name).font(look::bold(13.))).on_hover_text("Show the tab").clicked() {
+                shell.cmds.push(Cmd::Select(tab.id));
+            }
+            if !agent.state.is_over() && ui.small_button("Stop").clicked() {
+                shell.cmds.push(Cmd::Stop(tab.id));
+            }
+        });
+        match &agent.state {
+            State::Working => drop(ui.colored_label(look::muted(), "Working")),
+            State::Stopped => drop(ui.colored_label(look::muted(), "Stopped")),
+            State::Failed(e) => drop(ui.colored_label(look::bad(), e)),
+            State::Done(None) => drop(ui.colored_label(look::good(), "Done")),
+            State::Done(Some(path)) => {
+                ui.colored_label(look::good(), "Report saved");
+                if ui.button("Open report").clicked() {
+                    shell.cmds.push(Cmd::OpenReport(path.clone()));
+                }
+            }
+            State::NeedsPerson(request) => {
+                ui.colored_label(look::warn(), request);
+                if ui.button("Continue").clicked() {
+                    shell.cmds.push(Cmd::Answer(tab.id, true));
+                }
+            }
+            State::Approval(request) => {
+                ui.colored_label(look::warn(), request);
+                approval(ui, tab, &mut shell.cmds);
+            }
+        }
+        if let Some(cost) = &agent.cost {
+            ui.label(RichText::new(cost).size(12.));
+        }
+        if let Some(path) = &agent.proof
+            && ui.button("See every step").clicked()
+        {
+            shell.cmds.push(Cmd::OpenReport(path.clone()));
+        }
+        for line in agent.log.iter().rev().take(5).rev() {
+            ui.label(RichText::new(short(line, 90)).size(12.).color(look::muted()));
         }
     });
 }
 
 fn page(ui: &Ui, tab: &Tab, ix: usize, rect: Rect, small: bool) {
-    let page = tab.screen.context();
-    if let Some(blit) = if small { tab.small.as_ref().map(|(c, _)| c) } else { Some(&*page) }
-        .and_then(|c| c.render_to_parent_callback())
-    {
-        ui.painter().add(egui::PaintCallback {
-            rect,
-            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
-                let v = info.viewport_in_pixels();
-                blit(
-                    painter.gl(),
-                    euclid::Rect::new(
-                        euclid::Point2D::new(v.left_px, v.from_bottom_px),
-                        euclid::Size2D::new(v.width_px, v.height_px),
-                    ),
-                );
-            })),
-        });
-    }
+    let small = small.then(|| tab.small.as_ref().and_then(|(c, _)| c.render_to_parent_callback()));
+    let blit = match small {
+        Some(blit) => Arc::new(Mutex::new(blit)),
+        None => tab.screen.blit(),
+    };
+    ui.painter().add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+            let v = info.viewport_in_pixels();
+            let blit = blit.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(blit) = &*blit else { return };
+            blit(
+                painter.gl(),
+                euclid::Rect::new(
+                    euclid::Point2D::new(v.left_px, v.from_bottom_px),
+                    euclid::Size2D::new(v.width_px, v.height_px),
+                ),
+            );
+        })),
+    });
     let Some(agent) = &tab.agent else { return };
     if matches!(agent.state, State::Done(_) | State::Failed(_) | State::Stopped) {
         return;
