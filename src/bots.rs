@@ -118,14 +118,12 @@ fn good_name(bots: &Bots, name: &str, id: &str) -> Result<String, String> {
 /// Returns its id.
 pub fn add(home: &Path) -> Result<String, String> {
     change(home, |bots| {
-        // A folder left over from a bot that is gone would hand its sign-ins to the new one.
-        let free = |n: &usize| {
-            let id = format!("bot{n}");
-            bots.get(&id).is_none() && bots.named(&format!("Bot {n}")).is_none() && !home.join("bots").join(id).exists()
-        };
-        let n = (2..).find(free).expect("there is always a free number");
-        let id = format!("bot{n}");
-        bots.all.push(Bot { id: id.clone(), name: format!("Bot {n}"), flows: vec![] });
+        // Never the id of a bot that is gone: its folder may be left, and an agent may still have the person's yes for it.
+        let now = chrono::Utc::now().timestamp_millis();
+        let id = (now..).map(|n| format!("bot{n}")).find(|id| bots.get(id).is_none() && !home.join("bots").join(id).exists());
+        let id = id.expect("there is always a free number");
+        let name = (2..).map(|n| format!("Bot {n}")).find(|name| bots.named(name).is_none());
+        bots.all.push(Bot { id: id.clone(), name: name.expect("there is always a free number"), flows: vec![] });
         Ok(id)
     })
 }
@@ -228,6 +226,9 @@ mod tests {
         seat(&home, &id).unwrap();
         remove(&home, &id).unwrap();
         assert_ne!(add(&home).unwrap(), id, "the folder of the old one is still there");
+        std::fs::remove_dir_all(home.join("bots")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_ne!(add(&home).unwrap(), id, "an agent allowed to use the old one is not allowed to use this one");
         std::fs::remove_dir_all(home).unwrap();
     }
 }
