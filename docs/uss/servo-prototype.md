@@ -271,3 +271,13 @@ agent work with its own cursor, several at once in separate tabs, and gets a rep
     of Google and GitHub, Google Maps, Wikipedia. Microsoft's sign-in address answers 403, before this change as well.
   - Not tested: clicks inside frames of other sites in a tab nobody sees, signing in for real, Windows, and what is still held
     after closing all tabs.
+- 2026-12-25: Bots, as the owner approved: one from the start, more on request, each flow with one of them. Each bot has its own
+  cookies and site data (`src/bots.rs`, `src/bots_ui.rs`, `vendor/servo`, `vendor/servo-constellation`). What was there before
+  belongs to the Main bot, without moving any file.
+  - Tested: three bots on one site kept cookies, a login pages cannot read, local storage, storage events and broadcast channels
+    apart, also after quitting and starting again; a popup, parallel lanes, a scheduled flow and a flow an outside agent wrote
+    used the sign-in of their bot; an outside agent waits for the person's yes for each bot but the main one; a home from before
+    still had its sign-in. By clicks: making, naming and removing a bot, and giving it a flow.
+  - Memory: the same five pages 515 MB, Chrome 651 MB. A further bot takes about 11 MB more than a further tab.
+  - Not tested: signing in to real accounts with two bots, and Windows.
+  - Not built, open with the owner: moving bots between computers. A Google sign-in for that was advised against.

@@ -22,6 +22,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::AppEvent;
 use crate::agent::{self, Action, ToolCall};
+use crate::bots::{self, Bot};
 use crate::branch;
 use crate::door::LetIn;
 use crate::flow::{self, Flow, Kind, Take};
@@ -39,9 +40,10 @@ sending or deleting, which can take minutes; if they say no, do not try another 
 call ask_person. \
 To make a flow: explore the site in a tab, open the start page in a new tab, then for each step call begin_step and carry it \
 out there, once and without detours. In a read step, call learn_fields with the values you read. Then save_flow, run_flow to test \
-it, and schedule_flow. To repair a step: edit_flow, then begin_step with its number. The person chooses in the 9Flow \
+it, and schedule_flow. A flow belongs to a bot, which has sign-ins of its own; name one only if the person wants it. To repair a step: edit_flow, then begin_step with its number. The person chooses in the 9Flow \
 window what a flow may do without asking and where it sends its report.";
 
+const BOT: &str = "The bot whose sign-ins it uses, by name, as list_flows shows it. Left out for the main one";
 const NO_FLOWS: &str = "No saved flows yet.";
 const CLOSED: &str = "9Flow was closed";
 /// Clients give up on a call after a minute, so the answer comes before that and says how to go on.
@@ -94,10 +96,13 @@ impl Server {
         self.enter().await?;
         let text = |key: &str| args.get(key).and_then(Value::as_str).ok_or(format!("\"{key}\" must be text"));
         match name {
-            "open_tab" => return self.open_tab(crate::web_url(text("url")?)?).await,
+            "open_tab" => return self.open_tab(crate::web_url(text("url")?)?, &bot(&args)?).await,
             "list_flows" => return list_flows(),
             "show_flow" => return self.show_flow(text("flow")?),
-            "write_flow" => return self.write_flow(text("text")?, args.get("flow").and_then(Value::as_str)).await,
+            "write_flow" => {
+                let old = args.get("flow").and_then(Value::as_str);
+                return self.write_flow(text("text")?, old, &bot(&args)?).await;
+            }
             "edit_flow" => return self.edit_flow(text("flow")?).await,
             "run_flow" => return self.run_flow(text("flow")?, &args).await,
             "schedule_flow" => return self.schedule_flow(text("flow")?, &args).await,
@@ -151,6 +156,23 @@ impl Server {
         Ok(())
     }
 
+    /// Letting an agent in is for the main bot. Each other one is there to keep its accounts apart, so it takes a yes of its
+    /// own.
+    async fn use_bot(&self, bot: &Bot) -> Result<(), String> {
+        let who = self.who();
+        // No name of an agent has a line break in it, see `plain`.
+        let key = format!("{who}\n{}", bot.id);
+        if bot.id == bots::MAIN || self.let_in.lock().expect("never held across a panic").contains(&key) {
+            return Ok(());
+        }
+        let text = format!("\"{who}\" wants to use the bot \"{}\", with its sign-ins.", bot.name);
+        if self.ask_person(text, &["Allow until I quit 9Flow", "Don't allow"]).await? != 0 {
+            return Err("The person did not let you use this bot. Do not try again.".into());
+        }
+        self.let_in.lock().expect("never held across a panic").insert(key);
+        Ok(())
+    }
+
     async fn ask_person(&self, text: String, options: &'static [&'static str]) -> Result<usize, String> {
         // Takes the question away again if the agent gives up.
         let _wake = WakeOnDrop(self.proxy.clone());
@@ -167,10 +189,12 @@ impl Server {
         self.ask_app(|reply| AppEvent::Lesson { tab, what, reply }).await?
     }
 
-    async fn open_tab(&self, url: url::Url) -> Result<String, String> {
+    async fn open_tab(&self, url: url::Url, bot: &Bot) -> Result<String, String> {
         self.check(&url)?;
+        self.use_bot(bot).await?;
+        let bot = bot.id.clone();
         let (name, limits) = (self.who().chars().take(24).collect(), self.limits.clone());
-        let tab = self.ask_app(|reply| AppEvent::OpenTab { name, url, limits, reply }).await??;
+        let tab = self.ask_app(|reply| AppEvent::OpenTab { name, url, bot, limits, reply }).await??;
         self.tabs.lock().expect("never held across a panic").push(tab);
         let page = act(&self.proxy, tab, Action::Read { offset: 0 }).await?;
         Ok(format!("Tab {tab}\n{page}"))
@@ -186,13 +210,14 @@ impl Server {
         std::fs::read_to_string(flow.path.as_ref().expect("it was read from there")).map_err(|e| e.to_string())
     }
 
-    async fn write_flow(&self, text: &str, old: Option<&str>) -> Result<String, String> {
+    async fn write_flow(&self, text: &str, old: Option<&str>, bot: &Bot) -> Result<String, String> {
         let flow = share::read(text)?;
-        self.store(flow, old.map(find).transpose()?).await.map(|(_, said)| said)
+        self.store(flow, old.map(find).transpose()?, &bot.id).await.map(|(_, said)| said)
     }
 
-    /// Saves a flow for the person. What they allowed was for the flow as it was.
-    async fn store(&self, mut flow: Flow, old: Option<Flow>) -> Result<(PathBuf, String), String> {
+    /// Saves a flow for the person. What they allowed was for the flow as it was. A new one goes to `bot`; an old one stays
+    /// with its own.
+    async fn store(&self, mut flow: Flow, old: Option<Flow>, bot: &str) -> Result<(PathBuf, String), String> {
         self.may_change()?;
         for spec in &flow.agents {
             self.check(&crate::web_url(&spec.start)?)?;
@@ -215,8 +240,21 @@ impl Server {
             }
         }
         let home = Path::new("");
+        let owner = || -> Result<Bot, String> {
+            let all = bots::load(home)?;
+            Ok(match &old_path {
+                Some(path) => all.of(path),
+                None => all.get(bot).ok_or("This bot is gone.")?,
+            }
+            .clone())
+        };
+        let allowed = owner()?;
+        self.use_bot(&allowed).await?;
         let mut said = format!("Saved \"{}\".", flow.name);
         let _still = schedule::hold();
+        if owner()?.id != allowed.id {
+            return Err("The person gave this flow to another bot in the meantime. Try again.".into());
+        }
         // First, so that a problem on the way leaves a flow that does not start by itself.
         if let Some(path) = &old_path {
             approvals::forget(home, path)?;
@@ -228,6 +266,7 @@ impl Server {
         }
         let path = flow::save(&flow, Path::new("flows"), old_path.as_deref())?;
         flow::set_maker(home, &path, &self.who())?;
+        bots::give(home, &path, &allowed.id)?;
         send(&self.proxy, AppEvent::FlowsChanged)?;
         said += " Test it with run_flow.";
         if flow.steps.iter().any(|s| s.kind == Kind::Send) {
@@ -245,7 +284,7 @@ impl Server {
                 .into());
         }
         let start = crate::web_url(&flow.agents[0].start)?;
-        let page = self.open_tab(start).await?;
+        let page = self.open_tab(start, &owner(&flow)?).await?;
         let tab = self.tabs.lock().expect("never held across a panic").last().copied().ok_or(CLOSED)?;
         let steps = self.lesson(tab, Lesson::Load(flow.into())).await?;
         Ok(format!(
@@ -269,20 +308,21 @@ impl Server {
     }
 
     async fn save_flow(&self, tab: u64, name: &str, plain_report: bool, only_changes: bool) -> Result<String, String> {
-        let (mut flow, old) = self.ask_app(|reply| AppEvent::Taught { tab, reply }).await??;
+        let (mut flow, old, bot) = self.ask_app(|reply| AppEvent::Taught { tab, reply }).await??;
         flow.name = name.trim().to_owned();
         flow.only_changes |= only_changes;
         flow.plain_report |= plain_report || only_changes;
         // Read once more, which also fills in what is made from the steps.
         let flow = share::read(&toml::to_string(&flow).map_err(|e| e.to_string())?)?;
         let old = old.map(|p| flow::load(&p)).transpose()?;
-        let (path, said) = self.store(flow, old).await?;
+        let (path, said) = self.store(flow, old, &bot).await?;
         self.lesson(tab, Lesson::Saved(path)).await?;
         Ok(said)
     }
 
     async fn run_flow(&self, name: &str, args: &Map<String, Value>) -> Result<String, String> {
         let mut flow = find(name)?;
+        self.use_bot(&owner(&flow)?).await?;
         flow.permissions = flow.permissions.within(&self.limits.permissions)?;
         // The person's yes was for their own runs. An agent could start this one again and again.
         flow.approvals = Default::default();
@@ -359,6 +399,8 @@ impl Server {
         };
         next.check()?;
         self.may_run_alone(&flow)?;
+        let bot = owner(&flow)?;
+        self.use_bot(&bot).await?;
         // The person's yes to steps was for their own runs, and the test by an agent went without it.
         let trusted = flow.approvals != Default::default();
         if trusted || !settings::load(home).is_ok_and(|s| s.agents_schedule) {
@@ -375,7 +417,7 @@ impl Server {
         // It could have changed while the question was open.
         let now = find(name)?;
         let same = |f: &Flow| (f.path.clone(), f.version(), f.permissions.clone(), f.approvals.clone(), f.changed);
-        if same(&now) != same(&flow) {
+        if same(&now) != same(&flow) || owner(&now)?.id != bot.id {
             return Err("The flow was changed meanwhile. Test it, then schedule it again.".into());
         }
         self.may_run_alone(&now)?;
@@ -439,7 +481,21 @@ fn find(name: &str) -> Result<Flow, String> {
     if all.next().is_some() { Err("More than one flow has that name.".into()) } else { Ok(flow) }
 }
 
+fn owner(flow: &Flow) -> Result<Bot, String> {
+    Ok(bots::load(Path::new(""))?.of(flow.path.as_ref().expect("it was read from there")).clone())
+}
+
+/// The bot an agent named, or the main one.
+fn bot(args: &Map<String, Value>) -> Result<Bot, String> {
+    let bots = bots::load(Path::new(""))?;
+    let Some(name) = args.get("bot") else { return Ok(bots.all[0].clone()) };
+    let names = || bots.all.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ");
+    let found = name.as_str().and_then(|n| bots.named(n)).cloned();
+    found.ok_or_else(|| format!("No bot has that name. There are: {}", names()))
+}
+
 fn list_flows() -> Result<String, String> {
+    let bots = bots::load(Path::new(""))?;
     let schedules = schedule::load(Path::new("")).unwrap_or_default();
     let runs = history::load(Path::new(""));
     let all: Vec<_> = saved()
@@ -448,6 +504,7 @@ fn list_flows() -> Result<String, String> {
             let of_it: Vec<_> = runs.iter().filter(|r| r.flow == file).collect();
             json!({
                 "name": f.name,
+                "bot": f.path.as_ref().map(|p| &bots.of(p).name),
                 "steps": f.steps.iter().map(|s| &s.name).collect::<Vec<_>>(),
                 "inputs": f.inputs,
                 "made_by": f.maker.as_deref().unwrap_or("the person"),
@@ -566,7 +623,7 @@ pub fn tools() -> Vec<Tool> {
         (
             "open_tab",
             "Open a tab with its own visible cursor. Returns its number and the page.",
-            obj(json!({"url": text("")}), json!(["url"])),
+            obj(json!({"url": text(""), "bot": text(BOT)}), json!(["url"])),
         ),
         ("list_tabs", "List the tabs agents have open.", obj(json!({}), json!([]))),
         ("close_tab", "Close a tab you opened.", obj(json!({"tab": tab}), json!(["tab"]))),
@@ -606,7 +663,8 @@ pub fn tools() -> Vec<Tool> {
             "Save a flow from its text, for changes that need no showing: wording, notes, order, inputs, or a step of the \
              kind report or send. Start from show_flow.",
             obj(
-                json!({"text": text("The whole file (TOML)"), "flow": text("The flow it replaces. Left out for a new one")}),
+                json!({"text": text("The whole file (TOML)"), "flow": text("The flow it replaces. Left out for a new one"),
+                    "bot": text(BOT)}),
                 json!(["text"]),
             ),
         ),

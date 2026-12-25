@@ -34,6 +34,8 @@ use crate::approvals;
 #[cfg(target_os = "macos")]
 use crate::background::Background;
 use crate::blocklist::{self, Blocklist};
+use crate::bots::{self, Seat};
+use crate::bots_ui;
 use crate::branch;
 use crate::changes;
 use crate::composio;
@@ -77,7 +79,7 @@ const FRAME: Duration = Duration::from_millis(16);
 struct Inbox {
     repaint: RefCell<Vec<WebView>>,
     /// With the limits of the agent whose tab asked, if any.
-    popups: RefCell<Vec<(CreateNewWebViewRequest, Option<limits::Shared>)>>,
+    popups: RefCell<Vec<(WebViewId, CreateNewWebViewRequest, Option<limits::Shared>)>>,
     crashed: RefCell<Vec<WebView>>,
     /// Tabs worked by agents, with the limits of each.
     agents: RefCell<HashMap<WebViewId, limits::Shared>>,
@@ -113,7 +115,7 @@ impl WebViewDelegate for Inbox {
     }
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
         let limits = self.agents.borrow().get(&parent.id()).cloned();
-        self.popups.borrow_mut().push((request, limits));
+        self.popups.borrow_mut().push((parent.id(), request, limits));
     }
     /// No website may send a tab to a local file or another program.
     fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
@@ -164,6 +166,8 @@ impl WebViewDelegate for Inbox {
 }
 
 struct Browser {
+    /// The id of the bot in whose tab the person last taught.
+    lesson_bot: String,
     /// The flows agents outside are showing, by tab.
     lessons: BTreeMap<u64, Teach>,
     // Dropped in this order: pages before the engine, the engine before its window.
@@ -229,7 +233,7 @@ impl ApplicationHandler<AppEvent> for App {
         match std::mem::replace(&mut self.start, Start::Home) {
             Start::Flow(flow) => browser.run_flow_from_window(*flow, &self.runtime, &self.proxy),
             Start::Background => {}
-            Start::Home => drop(browser.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
+            Start::Home => browser.open_home(),
         }
         self.browser = Some(browser);
     }
@@ -253,19 +257,19 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Activated if b.hidden_since.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) => b.show(true),
             AppEvent::Activated => {}
             AppEvent::StopFlows => b.stop_flows(),
-            AppEvent::OpenTab { name, url, limits, reply } => {
-                let result = if b.tabs.len() >= TABS_MAX {
-                    Err(format!("{TABS_MAX} tabs are open already. Close one first."))
-                } else {
-                    let id = b.open_agent_tab(name, url, limits);
+            AppEvent::OpenTab { name, url, bot, limits, reply } => {
+                let full = || format!("{TABS_MAX} tabs are open already. Close one first.");
+                let seat = if b.tabs.len() >= TABS_MAX { Err(full()) } else { b.seat(&bot) };
+                let result = seat.map(|seat| {
+                    let id = b.open_agent_tab(seat, name, url, limits);
                     if let Some(tab) = b.tab(id) {
                         // In case it shows a flow here.
                         tab.recorded = Some(vec![]);
                     }
                     b.shell.grid = b.tabs.len() > 1;
                     b.show_agents();
-                    Ok(id)
-                };
+                    id
+                });
                 let _ = reply.send(result);
             }
             AppEvent::RunFlow { flow, by, reply } => {
@@ -278,7 +282,8 @@ impl ApplicationHandler<AppEvent> for App {
                 b.collect_lesson(tab);
                 let lesson = b.lessons.get(&tab).filter(|l| !l.steps.is_empty());
                 let taught = lesson.ok_or("No steps were shown in this tab. Call begin_step first.".to_owned());
-                let _ = reply.send(taught.and_then(|l| Ok((l.flow()?, l.file()))));
+                let bot = b.tabs.iter().find(|t| t.id == tab).map(|t| t.bot.clone()).unwrap_or(bots::MAIN.into());
+                let _ = reply.send(taught.and_then(|l| Ok((l.flow()?, l.file(), bot))));
             }
             AppEvent::Ask(question) => {
                 b.shell.questions.push(question);
@@ -573,6 +578,9 @@ impl Browser {
             schedules,
             runs: history::load(home),
             flows: flow::load_dir(Path::new("flows")),
+            bots: bots::load(Path::new("")),
+            bot: bots::MAIN.into(),
+            bot_form: Default::default(),
             notice: (!problems.is_empty()).then(|| problems.join(" ")),
             send: Default::default(),
             desk: Default::default(),
@@ -598,6 +606,7 @@ impl Browser {
             pace,
             list_check: Instant::now(),
             due_check: Instant::now(),
+            lesson_bot: bots::MAIN.into(),
             lessons: Default::default(),
             hidden_since: hidden.then(Instant::now),
             drawn: Instant::now(),
@@ -628,8 +637,13 @@ impl Browser {
     fn pump(&mut self) {
         self.servo.spin_event_loop();
         let popups = self.inbox.popups.take();
-        for (request, limits) in popups {
-            let id = self.add_tab(|ctx| request.builder(ctx));
+        for (parent, request, limits) in popups {
+            // Its tab has just been closed. Nobody can tell whose sign-ins the popup should have.
+            let Some(bot) = self.tabs.iter().find(|t| t.webview.id() == parent).map(|t| t.bot.clone()) else {
+                continue;
+            };
+            let Ok(seat) = self.seat(&bot) else { continue };
+            let id = self.add_tab(seat, |ctx| request.builder(ctx));
             // A popup keeps the limits of the agent's tab it came from.
             if let (Some(limits), Some(tab)) = (limits, self.tab(id)) {
                 let webview = tab.webview.id();
@@ -647,20 +661,36 @@ impl Browser {
         }
     }
 
-    fn open_tab(&mut self, url: Url) -> u64 {
-        let servo = self.servo.clone();
-        self.add_tab(|ctx| WebViewBuilder::new(&servo, ctx).url(url))
+    fn seat(&self, bot: &str) -> Result<Seat, String> {
+        if bot != bots::MAIN && self.profile.is_none() {
+            return Err("Another 9Flow has your bots open. Use that one.".into());
+        }
+        self.shell.bots.as_ref().map_err(Clone::clone)?.get(bot).ok_or("This bot is gone.")?;
+        bots::seat(Path::new(""), bot)
     }
 
-    fn add_tab(&mut self, builder: impl FnOnce(Rc<dyn RenderingContext>) -> WebViewBuilder) -> u64 {
+    /// The person's start page, with the bot they look at.
+    fn open_home(&mut self) {
+        let main = Seat { bot: bots::MAIN.into(), folder: None };
+        let seat = self.seat(&self.shell.bot).unwrap_or(main);
+        self.open_tab(seat, Url::parse(HOME).expect("HOME is a valid address"));
+    }
+
+    fn open_tab(&mut self, seat: Seat, url: Url) -> u64 {
+        let servo = self.servo.clone();
+        self.add_tab(seat, |ctx| WebViewBuilder::new(&servo, ctx).url(url))
+    }
+
+    fn add_tab(&mut self, seat: Seat, builder: impl FnOnce(Rc<dyn RenderingContext>) -> WebViewBuilder) -> u64 {
         let webview = builder(self.screen.context())
             .delegate(self.inbox.clone())
+            .profile(seat.folder)
             .hidpi_scale_factor(Scale::new(self.window.scale_factor() as f32))
             .build();
         webview.show();
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab::new(id, webview, self.screen.clone(), self.pace.clone()));
+        self.tabs.push(Tab::new(id, webview, seat.bot, self.screen.clone(), self.pace.clone()));
         self.select(id);
         id
     }
@@ -687,7 +717,13 @@ impl Browser {
             }
             editor::Cmd::Save { run } => {
                 let Some(editor) = &mut shell.editor else { return };
-                let saved = editor.save(Path::new("flows"));
+                let new = editor.file.is_none();
+                let mut saved = editor.save(Path::new("flows"));
+                if let (true, Ok(path)) = (new, &saved)
+                    && let Err(e) = bots::give(Path::new(""), path, &shell.bot)
+                {
+                    saved = Err(e);
+                }
                 editor.note = Some(saved.clone().map(|_| "Saved".into()));
                 self.reload();
                 if let (true, Ok(path)) = (run, saved) {
@@ -706,6 +742,9 @@ impl Browser {
     fn select(&mut self, id: u64) {
         self.shell.active = id;
         self.shell.grid = false;
+        if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+            self.shell.bot = tab.bot.clone();
+        }
         for tab in &self.tabs {
             tab.webview.set_focused(tab.id == id);
         }
@@ -814,9 +853,11 @@ impl Browser {
         (info.by, info.task, info.lane_of) = (agent.by.clone(), agent.task.clone(), Some(whole));
         let motion = self.tab(whole).map(|t| t.motion).unwrap_or_default();
         let (front, grid) = (self.shell.active, self.shell.grid);
+        let bot = self.tab(whole).map(|t| t.bot.clone()).ok_or("the flow has ended")?;
+        let seat = self.seat(&bot)?;
         info.run = self.new_run();
         let run = info.run;
-        let id = self.open_agent_tab(info.name.clone(), url, info.limits.clone());
+        let id = self.open_agent_tab(seat, info.name.clone(), url, info.limits.clone());
         if let Some(tab) = self.tab(id) {
             (tab.agent, tab.motion, tab.recorded) = (Some(info), motion, Some(vec![]));
         }
@@ -862,7 +903,7 @@ impl Browser {
     /// `front` also gives it the keyboard, which only the person may ask for.
     fn show(&mut self, front: bool) {
         if self.tabs.is_empty() {
-            self.open_tab(Url::parse(HOME).expect("HOME is a valid address"));
+            self.open_home();
         }
         #[cfg(target_os = "macos")]
         if self.hidden_since.is_some() {
@@ -1019,17 +1060,67 @@ impl Browser {
             share_ui::Cmd::Add => {
                 let Some(flow) = &desk.arrived else { return };
                 let added = share::add(flow, Path::new("flows"));
-                added.map(|_| Some(format!("Added \"{}\"", flow.name))).inspect(|_| desk.arrived = None)
+                let given = added.and_then(|path| bots::give(Path::new(""), &path, &self.shell.bot));
+                given.map(|_| Some(format!("Added \"{}\"", flow.name))).inspect(|_| desk.arrived = None)
             }
         };
         desk.note = done.transpose();
-        self.shell.flows = flow::load_dir(Path::new("flows"));
+        self.reload();
         self.window.request_redraw();
+    }
+
+    fn bots(&mut self, cmd: bots_ui::Cmd) -> Result<(), String> {
+        let home = Path::new("");
+        match cmd {
+            bots_ui::Cmd::Choose(id) => self.choose_bot(&id),
+            bots_ui::Cmd::Add => {
+                let id = bots::add(home)?;
+                self.shell.bots = bots::load(home);
+                self.shell.bot_form.name(&id, "");
+                self.choose_bot(&id)
+            }
+            bots_ui::Cmd::Rename(id, name) => bots::rename(home, &id, &name),
+            bots_ui::Cmd::Give(flow, id) => {
+                if self.tabs.iter().any(|t| t.agent.as_ref().is_some_and(|a| {
+                    a.flow_file.as_ref() == Some(&flow) && !a.state.is_over()
+                })) {
+                    return Err("This flow is running. Stop it first.".into());
+                }
+                bots::give(home, &flow, &id)
+            }
+            bots_ui::Cmd::Remove(id) => {
+                let seat = self.seat(&id)?;
+                bots::remove(home, &id)?;
+                self.shell.bot = bots::MAIN.into();
+                let tabs: Vec<_> = self.tabs.iter().filter(|t| t.bot == id).map(|t| t.id).collect();
+                for tab in tabs {
+                    self.close(tab);
+                }
+                let Some(folder) = seat.folder else { return Ok(()) };
+                self.servo.close_profile(&folder);
+                std::fs::remove_dir_all(&folder).map_err(|e| format!("Its sign-ins are still in {}: {e}", folder.display()))
+            }
+        }
+    }
+
+    /// Goes to a tab of this bot, so that the panel, the chat and new tabs all mean the same one.
+    fn choose_bot(&mut self, id: &str) -> Result<(), String> {
+        self.seat(id)?;
+        self.shell.editing_flow = false;
+        match self.tabs.iter().rev().find(|t| t.bot == id).map(|t| t.id) {
+            Some(tab) => self.select(tab),
+            None => {
+                self.shell.bot = id.to_owned();
+                self.open_home();
+            }
+        }
+        Ok(())
     }
 
     /// Reads the files again after something was written.
     fn reload(&mut self) {
         self.shell.flows = flow::load_dir(Path::new("flows"));
+        self.shell.bots = bots::load(Path::new(""));
         if let Some(editor) = &mut self.shell.editor {
             editor.refresh();
         }
@@ -1219,11 +1310,11 @@ impl Browser {
         self.runs
     }
 
-    fn open_agent_tab(&mut self, name: String, url: Url, limits: limits::Shared) -> u64 {
+    fn open_agent_tab(&mut self, seat: Seat, name: String, url: Url, limits: limits::Shared) -> u64 {
         let at = self.pace.book(&url, Instant::now());
         let later = at > Instant::now();
         let blank = || Url::parse("about:blank").expect("fixed address");
-        let id = self.open_tab(if later { blank() } else { url.clone() });
+        let id = self.open_tab(seat, if later { blank() } else { url.clone() });
         let inbox = self.inbox.clone();
         if let Some(tab) = self.tab(id) {
             let webview = tab.webview.id();
@@ -1258,6 +1349,12 @@ impl Browser {
         if self.tabs.len() + flow.agents.len() > TABS_MAX {
             return Err(format!("This flow would open more than {TABS_MAX} tabs. Close some first."));
         }
+        // Read afresh: an agent may have just made this flow for another bot.
+        let bot = match &flow.path {
+            Some(path) => bots::load(Path::new(""))?.of(path).id.clone(),
+            None => bots::MAIN.into(),
+        };
+        let seat = self.seat(&bot)?;
         // All or nothing: a missing key must not leave half the agents running.
         let steps: Vec<_> = flow.steps.iter().skip(1).cloned().collect();
         let needs_model = if steps.is_empty() {
@@ -1304,7 +1401,7 @@ impl Browser {
                 permissions: flow.permissions.clone(),
                 approvals: flow.approvals.clone(),
             });
-            let id = self.open_agent_tab(spec.name.clone(), url, limits);
+            let id = self.open_agent_tab(seat.clone(), spec.name.clone(), url, limits);
             tabs.push(id);
             let run = self.new_run();
             let (kit, parts) = (Kit::Flow, Default::default());
@@ -1423,6 +1520,7 @@ impl Browser {
             tab.agent = Some(agent);
             self.inbox.agents.borrow_mut().insert(webview, limits);
         }
+        self.lesson_bot = self.tab(id).map(|t| t.bot.clone()).unwrap_or(bots::MAIN.into());
         self.shell.teach.tab = Some(id);
         self.shell.chat.make_room();
         true
@@ -1469,7 +1567,7 @@ impl Browser {
         self.tabs.retain(|t| t.id != id);
         self.inbox.tidy.soon();
         match self.tabs.last().map(|t| t.id) {
-            None => drop(self.open_tab(Url::parse(HOME).expect("HOME is a valid address"))),
+            None => self.open_home(),
             Some(last) if self.shell.active == id => self.select(last),
             _ => {}
         }
@@ -1491,7 +1589,7 @@ impl Browser {
             Cmd::Reload => drop(self.active().map(|t| t.webview.reload())),
             Cmd::NewTab => {
                 self.shell.editing_flow = false;
-                self.open_tab(Url::parse(HOME).expect("HOME is a valid address"));
+                self.open_home();
                 self.shell.focus_location = true;
                 self.page_focused = false;
             }
@@ -1521,13 +1619,23 @@ impl Browser {
                 let saved = flow::save_settings(&path, &settings);
                 self.shell.notice = saved.err().map(|e| format!("Not saved: {e}"));
             }
+            Cmd::Bots(cmd) => {
+                self.shell.notice = self.bots(cmd).err();
+                self.reload();
+            }
             Cmd::Say(text) => self.teach(&text, runtime, proxy),
             Cmd::RepeatLesson => self.repeat_lesson(runtime, proxy),
             Cmd::SaveLesson => {
-                if let Err(e) = self.shell.teach.save(Path::new("flows")) {
+                let new = self.shell.teach.file().is_none();
+                let saved = self.shell.teach.save(Path::new("flows"));
+                let given = saved.and_then(|()| match self.shell.teach.file().filter(|_| new) {
+                    Some(path) => bots::give(Path::new(""), &path, &self.lesson_bot),
+                    None => Ok(()),
+                });
+                if let Err(e) = given {
                     self.shell.teach.agent_says(format!("Not saved: {e}"));
                 }
-                self.shell.flows = flow::load_dir(Path::new("flows"));
+                self.reload();
             }
             Cmd::Run(flow) => self.run_flow_from_window(flow, runtime, proxy),
             Cmd::Answer(id, yes) => {

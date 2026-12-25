@@ -25,6 +25,9 @@ Your flows, reports and settings are in `~/Library/Application Support/9Flow`. `
 - **Showing is doing:** while you teach, the agent acts on the real site. It still asks before clicks such as buy or send.
 - **Flows** are files in the `flows` folder there: a start page and steps in plain words for each agent. Agents in one flow work at the same time, each in its own tab with its own cursor.
 - **See every step:** tick "Keep a picture of every step" under a flow to get a page with each step, whether it worked, how long it took and what the website looked like then, also for a run that failed. It suits testing a website. The pictures stay in the `proofs` folder and are never sent.
+- **Bots:** 9Flow starts with one bot, the Main bot. Press New bot to add another, for example one for each account or each job. Every bot has its own cookies, sign-ins and site data, so two bots can be signed in to the same website as different people, at the same time. A flow belongs to one bot and runs with its sign-ins: choose it next to "Bot" under the flow. Tabs show the name of their bot as soon as there are two.
+  - Removing a bot deletes its sign-ins for good. Give its flows to another bot first.
+  - Which flow belongs to which bot is in `bots.toml`, never in the flow file, so a flow you share carries neither bot nor sign-ins.
 - **Ads and trackers:** "Block ads and trackers" under Settings keeps pages from loading about 100,000 known hosts. It is off at first, since 9Flow gets the lists from easylist.to when you turn it on, and then every four days.
 - **Another source when one fails:** mark a step as one that may fail, then split on what the page shows, and let the other path open a second site.
 - **Kind to websites:** tabs open pages of one site a second apart (Settings changes that), and when a site says there were too many requests, every tab stays away for 30 seconds, then 60, then 120, before the step fails. At a CAPTCHA the flow stops and a notice says which one waits for you; 9Flow never solves or avoids one.
@@ -39,7 +42,7 @@ Your flows, reports and settings are in `~/Library/Application Support/9Flow`. `
 - **Share a flow:** open Share under a flow and save it as a `.9flow` file. Replace what differs from person to person, such as a city, with an input; the other person fills it in. The panel shows which sites the flow opens, what it types and which buttons with consequences it presses. Your sign-ins, answers, approvals, schedule and places to send to are never in the file. Read it before you give it away: it does contain your steps in your own words.
 - **Add somebody else's flow:** press "Add a flow from a file", or drag the file onto the window. You see what it does before it is added. It always starts with "Ask me first".
 - **Earlier runs:** each flow shows when it last ran, whether it worked, what it cost, and how many of its last ten runs worked. The full list is in `runs.jsonl`.
-- **Sign-ins** are kept between starts in the `profile` folder, which only your user account can open. 9Flow does not encrypt it, so turn on FileVault and do not share that folder. Sign-ins from a session that crashed are lost, because they are saved when 9Flow quits.
+- **Sign-ins** are kept between starts in the `profile` folder for the main bot and in `bots/` for the others, which only your user account can open. 9Flow does not encrypt them, so turn on FileVault and do not share those folders. Sign-ins from a session that crashed are lost, because they are saved when 9Flow quits.
 - **Never twice:** if a page does not show whether a step such as buy or send worked, the run stops and tells you. It does not try again.
 - **Reports** are saved as Markdown in `reports/`.
 - **Model:** choose GPT or Claude under "Run on". GPT uses your ChatGPT plan through the [Codex CLI](https://developers.openai.com/codex/cli): install it and sign in with `codex login`, no API key needed. Claude uses your API key: enter it under Model, where you can also save it in the macOS Keychain, or set `ANTHROPIC_API_KEY`, and each run is billed to your account. Either way, the pages an agent reads are sent to the model.
@@ -111,4 +114,4 @@ When collecting data about people or companies, follow each site's terms and the
 
 ## License
 
-Released under the [MIT License](LICENSE). Servo is a separate project under the [MPL 2.0](https://github.com/servo/servo/blob/main/LICENSE). The part of it that 9Flow changes, with those changes, is in [vendor/servo-paint](vendor/servo-paint) under the same license.
+Released under the [MIT License](LICENSE). Servo is a separate project under the [MPL 2.0](https://github.com/servo/servo/blob/main/LICENSE). The three parts of it that 9Flow changes, with those changes, are in [vendor](vendor) under the same license.

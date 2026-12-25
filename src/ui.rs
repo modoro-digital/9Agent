@@ -12,6 +12,8 @@ use servo::LoadStatus;
 
 use crate::agent::Provider;
 use crate::approvals::Approvals;
+use crate::bots::Bots;
+use crate::bots_ui;
 use crate::chat::{self, Chat};
 use crate::editor::{self, Editor};
 use crate::editor_ui;
@@ -39,7 +41,7 @@ pub const WARN: Color32 = Color32::from_rgb(255, 196, 92);
 pub const GOOD: Color32 = Color32::from_rgb(92, 224, 170);
 pub const BAD: Color32 = Color32::from_rgb(255, 122, 140);
 /// Told apart by hue, all within violet to cyan.
-const AGENTS: [Color32; 5] =
+pub const AGENTS: [Color32; 5] =
     [VIOLET, BLUE, Color32::from_rgb(214, 92, 255), Color32::from_rgb(48, 190, 240), Color32::from_rgb(104, 88, 200)];
 
 pub enum Cmd {
@@ -66,6 +68,7 @@ pub enum Cmd {
     Edit(editor::Cmd),
     Send(send_ui::Cmd),
     Share(share_ui::Cmd),
+    Bots(bots_ui::Cmd),
     /// The person chose an option of a question from an agent outside.
     Reply(usize, usize),
     #[cfg(target_os = "macos")]
@@ -104,6 +107,11 @@ pub struct Shell {
     pub runs: Vec<history::Run>,
     pub send: send_ui::Form,
     pub desk: share_ui::Desk,
+    /// Or why they cannot be read, and then no flow runs.
+    pub bots: Result<Bots, String>,
+    /// The id of the bot of the tab in front.
+    pub bot: String,
+    pub bot_form: bots_ui::Form,
     pub editor: Option<Editor>,
     /// Whether the editor stands where the page is otherwise. A draft stays while it does not.
     pub editing_flow: bool,
@@ -177,7 +185,7 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
         ui.painter().text(
             at - Vec2::new(0., 4.),
             egui::Align2::LEFT_BOTTOM,
-            short(&tab.title(), 40),
+            titled(shell, tab, 40),
             egui::FontId::proportional(13.),
             TEXT,
         );
@@ -190,14 +198,23 @@ pub fn draw(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) -> Option<Rect> {
     None
 }
 
+/// With the bot whose tab it is, once there is more than one.
+fn titled(shell: &Shell, tab: &Tab, max: usize) -> String {
+    let bot = shell.bots.as_ref().ok().filter(|b| b.all.len() > 1).and_then(|b| b.get(&tab.bot));
+    match bot {
+        Some(bot) => format!("{}: {}", short(&bot.name, 14), short(&tab.title(), max - 4)),
+        None => short(&tab.title(), max),
+    }
+}
+
 fn tab_strip(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
     ScrollArea::horizontal().show(ui, |ui| {
         ui.horizontal(|ui| {
             for (ix, tab) in tabs.iter().enumerate() {
                 let on = tab.id == shell.active && !shell.grid && !shell.editing_flow;
                 let dot = if tab.agent.is_some() { "● " } else { "" };
-                let title =
-                    RichText::new(format!("{dot}{}", short(&tab.title(), 22))).color(if on { TEXT } else { MUTED });
+                let title = format!("{dot}{}", titled(shell, tab, 22));
+                let title = RichText::new(title).color(if on { TEXT } else { MUTED });
                 let edge = if tab.agent.is_some() { AGENTS[ix % AGENTS.len()] } else { Color32::TRANSPARENT };
                 let button =
                     egui::Button::new(title).fill(if on { RAISED } else { BG }).stroke(Stroke::new(1.5_f32, edge));
@@ -512,8 +529,17 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                 }
             });
         }
+        let mut asked = vec![];
+        match &shell.bots {
+            Ok(bots) => bots_ui::section(ui, bots, &shell.bot, &mut shell.bot_form, &mut asked),
+            Err(e) => drop(ui.colored_label(BAD, format!("The bots cannot be read, so no flow runs. {e}"))),
+        }
+        ui.separator();
         ui.label(RichText::new("Flows").strong());
         for (path, flow) in &mut shell.flows {
+            if shell.bots.as_ref().is_ok_and(|b| b.of(path).id != shell.bot) {
+                continue;
+            }
             match flow {
                 Ok(flow) => {
                     ui.horizontal(|ui| {
@@ -537,6 +563,9 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                     }
                     if let Some(maker) = &flow.maker {
                         ui.colored_label(WARN, format!("Made by {}", short(maker, 40)));
+                    }
+                    if let Ok(bots) = &shell.bots {
+                        bots_ui::owner(ui, bots, path, &mut asked);
                     }
                     let mut shares = vec![];
                     share_ui::inputs(ui, path, flow, &mut shares);
@@ -569,6 +598,14 @@ fn agent_panel(ui: &mut Ui, shell: &mut Shell, tabs: &[Tab]) {
                 }
             }
         }
+        if let Ok(bots) = &shell.bots
+            && bots.all.len() > 1
+            && !shell.flows.iter().any(|(path, _)| bots.of(path).id == shell.bot)
+        {
+            let about = "None yet. Make one here, or choose another bot and hand one of its flows over.";
+            ui.label(RichText::new(about).size(12.).color(MUTED));
+        }
+        shell.cmds.extend(asked.into_iter().map(Cmd::Bots));
         if ui.button("New flow").clicked() {
             shell.cmds.push(Cmd::Edit(editor::Cmd::Open(None)));
         }

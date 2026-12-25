@@ -27,6 +27,8 @@ mod approvals;
 mod background;
 mod beside;
 mod blocklist;
+mod bots;
+mod bots_ui;
 mod branch;
 mod changes;
 mod chat;
@@ -73,6 +75,9 @@ use tokio::sync::oneshot;
 use url::Url;
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
+/// A flow, its file if it was saved before, and its tab's bot.
+type Shown = (flow::Flow, Option<std::path::PathBuf>, String);
+
 pub enum AppEvent {
     /// Servo has work for the window's thread.
     Wake,
@@ -84,6 +89,8 @@ pub enum AppEvent {
     OpenTab {
         name: String,
         url: Url,
+        /// The id of the bot whose sign-ins it uses.
+        bot: String,
         limits: limits::Shared,
         reply: oneshot::Sender<Result<u64, String>>,
     },
@@ -104,10 +111,10 @@ pub enum AppEvent {
         what: teach::Lesson,
         reply: oneshot::Sender<Result<String, String>>,
     },
-    /// The flow shown in a tab, and its file if it was saved before.
+    /// The flow shown in a tab.
     Taught {
         tab: u64,
-        reply: oneshot::Sender<Result<(flow::Flow, Option<std::path::PathBuf>), String>>,
+        reply: oneshot::Sender<Result<Shown, String>>,
     },
     Ask(mcp::Question),
     /// The person lets every agent in from now on.

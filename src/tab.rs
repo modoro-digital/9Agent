@@ -197,6 +197,8 @@ struct Job {
 pub struct Tab {
     pub id: u64,
     pub webview: WebView,
+    /// The id of the bot whose sign-ins it uses.
+    pub bot: String,
     pub screen: Rc<Screen>,
     /// For the view of all tabs, and only while that shows.
     pub small: Option<(OffscreenRenderingContext, Instant)>,
@@ -221,12 +223,13 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn new(id: u64, webview: WebView, screen: Rc<Screen>, pace: Rc<Pace>) -> Self {
+    pub fn new(id: u64, webview: WebView, bot: String, screen: Rc<Screen>, pace: Rc<Pace>) -> Self {
         let cursor = DevicePoint::new(80., 80.);
         let motion = Motion::default();
         Self {
             id,
             webview,
+            bot,
             screen,
             small: None,
             agent: None,

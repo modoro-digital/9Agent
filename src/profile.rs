@@ -1,4 +1,5 @@
 //! Where sign-ins and site data stay between starts: the `profile` folder, which only this user of the computer can open.
+//! It is the main bot's; the others have theirs in `bots`, see `bots.rs`. Its lock counts for all of them.
 //!
 //! Servo writes its cookies there when 9Flow quits, and reads them when it starts. Two windows at once would overwrite
 //! each other's, so only the first one gets the folder.

@@ -36,6 +36,10 @@ for example allow a purchase or sign in. Tell them what `needs` says.
 
 ## Make a flow
 
+Tabs and new flows use the person's main bot. If they want another account, name one of their bots, as `list_flows` shows
+it: `open_tab https://example.com --bot "Sales"`, the same for `write_flow`. The person is asked once for each bot. A flow
+saved from a tab belongs to that tab's bot.
+
 **1. Explore.** Open the site in a tab and find the shortest way to the result.
 
 ```bash

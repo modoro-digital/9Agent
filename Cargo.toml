@@ -70,6 +70,9 @@ tikv-jemalloc-sys = "0.6"
 [patch.crates-io]
 # Servo's painter with 9Flow's changes, marked "9Flow:" there: all tabs share one, and only the one in view is drawn.
 servo-paint = { path = "vendor/servo-paint" }
+# So that each bot has cookies and site data of its own.
+servo = { path = "vendor/servo" }
+servo-constellation = { path = "vendor/servo-constellation" }
 
 [profile.release]
 strip = true
